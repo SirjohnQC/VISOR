@@ -12,12 +12,12 @@
 
 ## Download
 
-VISOR v0.11 is available for Windows 10 and 11 (x64).
+VISOR v0.1.2 is available for Windows 10 and 11 (x64).
 
-- [Portable ZIP](https://github.com/Torashin/VISOR/releases/download/v0.11/VISOR-v0.11-windows-x64-portable.zip).
+- [Portable ZIP](https://github.com/Torashin/VISOR/releases/download/v0.1.2/VISOR-v0.1.2-windows-x64-portable.zip).
   Extract it to a writable folder and run `visor.exe`. The included
   `visor.portable` file keeps config and logs in that folder.
-- [Standalone `visor.exe`](https://github.com/Torashin/VISOR/releases/download/v0.11/visor.exe).
+- [Standalone `visor.exe`](https://github.com/Torashin/VISOR/releases/download/v0.1.2/visor.exe).
   Save it in a folder of your choice and run it. By default, config and logs
   go in `%APPDATA%\VISOR`.
 
@@ -234,6 +234,11 @@ During normal monitoring, VISOR opens the camera after `idle_grace` seconds
 without keyboard or mouse input and closes it when you use either. The tuning
 window's live preview and the tray menu's **Check camera** can also open it
 while you are at the desk.
+
+VISOR leaves exposure and frame rate to the camera and its driver. In a dark
+room lit by a monitor, an OKIOLABS A6 detected the person at the desk in 20 of
+20 checks with automatic exposure. It missed all 40 checks at manual exposures
+of 31.25, 62.5, 125 and 250 ms.
 
 ## The state ladder
 

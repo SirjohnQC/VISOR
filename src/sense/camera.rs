@@ -14,10 +14,8 @@ use windows::Media::FaceAnalysis::FaceDetector;
 
 mod capture;
 mod frame_events;
-mod low_light;
 mod motion;
 use frame_events::{CapturedFrame, MotionStream};
-use low_light::{ExposureAccess, LowLight};
 use motion::{CloseOnDrop, capture_bitmap, read_luma};
 
 /// Lifecycle of the stream VISOR owns, independent of preview and presence.
@@ -177,8 +175,6 @@ pub struct WinRtCamera {
     status: CaptureStatus,
     /// Set while the camera is wanted but failed to start: when to try again.
     retry_at: Option<Instant>,
-    low_light: LowLight,
-    exposure_access: ExposureAccess,
     shared_start: Option<Instant>,
     capture: Option<MediaCapture>,
     reader: Option<MediaFrameReader>,
@@ -210,8 +206,6 @@ impl WinRtCamera {
             device: device.to_string(),
             status: CaptureStatus::default(),
             retry_at: None,
-            low_light: LowLight::default(),
-            exposure_access: ExposureAccess::Exclusive,
             shared_start: None,
             capture: None,
             reader: None,
@@ -275,7 +269,7 @@ impl WinRtCamera {
     }
 
     fn is_waiting_for_frame(&self) -> bool {
-        self.shared_start.is_some() || self.low_light.active()
+        self.shared_start.is_some()
     }
 
     fn unavailable_result(&self) -> Option<FaceResult> {
@@ -300,7 +294,7 @@ impl WinRtCamera {
         }
         if let Some(frame) = self.take_motion_frame(Instant::now()) {
             if frame.bitmap.is_ok() {
-                self.observe_light(frame.brightness, true);
+                self.shared_start = None;
                 return Some(self.detect(frame.bitmap));
             }
         }
@@ -309,8 +303,8 @@ impl WinRtCamera {
             return self.unavailable_result();
         };
         let bitmap = capture_bitmap(&frame);
-        if let Ok(bitmap) = &bitmap {
-            self.observe_light(motion::frame_brightness(bitmap), false);
+        if bitmap.is_ok() {
+            self.shared_start = None;
         } else {
             drop(frame);
             self.frame_missing();
@@ -319,18 +313,6 @@ impl WinRtCamera {
             }
         }
         Some(self.detect(bitmap))
-    }
-
-    fn observe_light(&mut self, brightness: Option<u8>, frame_events: bool) {
-        self.shared_start = None;
-        if let Some(capture) = &self.capture {
-            let at = self
-                .latest_frame
-                .as_ref()
-                .map_or_else(Instant::now, |frame| frame.first_seen);
-            self.low_light
-                .observe(capture, &self.exposure_access, brightness, at, frame_events);
-        }
     }
 
     fn detect(&mut self, bitmap: windows::core::Result<CloseOnDrop<SoftwareBitmap>>) -> FaceResult {
@@ -473,7 +455,6 @@ impl Camera for WinRtCamera {
     }
 
     fn close(&mut self) {
-        self.low_light.close();
         self.shared_start = None;
         if let Some(stream) = self.motion_stream.take() {
             stream.lock().unwrap().set_enabled(false);
@@ -585,7 +566,7 @@ impl Camera for WinRtCamera {
             self.frame_missing();
             return (!self.is_waiting_for_frame() && decide(None)).then(|| self.detect(Err(error)));
         }
-        self.observe_light(frame.brightness, true);
+        self.shared_start = None;
         decide(frame.sample).then(|| self.detect(frame.bitmap))
     }
 

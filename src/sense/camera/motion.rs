@@ -72,12 +72,6 @@ struct SampledFrame {
 }
 
 impl MotionSampler {
-    pub(super) fn brightness(&self) -> Option<u8> {
-        self.previous
-            .as_ref()
-            .map(|frame| grid_brightness(frame.grid))
-    }
-
     pub(super) fn observe(
         &mut self,
         bitmap: &SoftwareBitmap,
@@ -95,16 +89,6 @@ impl MotionSampler {
         self.previous = Some(current);
         Some(reading)
     }
-}
-
-pub(super) fn frame_brightness(bitmap: &SoftwareBitmap) -> Option<u8> {
-    sample_bitmap(bitmap).map(|frame| grid_brightness(frame.grid))
-}
-
-fn grid_brightness(mut grid: Grid) -> u8 {
-    // A small bright object should not hide a dark room from the meter.
-    let percentile = grid.len() * 3 / 4 - 1;
-    *grid.select_nth_unstable(percentile).1
 }
 
 fn sample_bitmap(bitmap: &SoftwareBitmap) -> Option<SampledFrame> {

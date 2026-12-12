@@ -14,7 +14,6 @@ pub(super) struct CapturedFrame {
     pub(super) timestamp: Option<i64>,
     pub(super) arrived: Instant,
     pub(super) sample: Option<MotionSample>,
-    pub(super) brightness: Option<u8>,
 }
 
 /// The WinRT callback produces samples while the presence detector is busy.
@@ -84,17 +83,14 @@ impl MotionStream {
         self.next_sample = Some((due + FRAME_PERIOD).max(now + FRAME_PERIOD - FRAME_JITTER));
 
         let bitmap = capture_bitmap(&reference);
-        let (sample, brightness) = match &bitmap {
-            Ok(bitmap) => {
-                let sample = self
-                    .sampler
-                    .observe(bitmap, self.region)
-                    .map(|reading| reading.at(now));
-                (sample, self.sampler.brightness())
-            }
+        let sample = match &bitmap {
+            Ok(bitmap) => self
+                .sampler
+                .observe(bitmap, self.region)
+                .map(|reading| reading.at(now)),
             Err(_) => {
                 self.sampler = MotionSampler::default();
-                (None, None)
+                None
             }
         };
         let pending = self.latest.as_ref().and_then(|frame| frame.sample);
@@ -113,7 +109,6 @@ impl MotionStream {
                 }
                 sample
             }),
-            brightness,
             bitmap,
             _reference: reference,
         });

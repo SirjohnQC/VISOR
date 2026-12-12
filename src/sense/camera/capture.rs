@@ -1,5 +1,4 @@
 use super::frame_events::MotionStream;
-use super::low_light::ExposureAccess;
 use super::{Camera, CaptureState, OPEN_RETRY, WinRtCamera};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,7 +19,6 @@ const SHARED_START_WAIT: Duration = Duration::from_millis(1500);
 impl WinRtCamera {
     pub(super) fn frame_missing(&mut self) {
         let now = Instant::now();
-        self.low_light.check_stall(now);
         if self.shared_start.is_some_and(|deadline| now >= deadline) {
             tracing::info!("shared camera produced no frames; trying exclusive capture");
             self.close();
@@ -134,22 +132,6 @@ impl WinRtCamera {
                 Err(error) => tracing::warn!(%error, "camera frame notifications unavailable"),
             }
         }
-        self.exposure_access = if sharing == MediaCaptureSharingMode::SharedReadOnly {
-            let device = capture
-                .MediaCaptureSettings()
-                .and_then(|settings| settings.VideoDeviceId());
-            let id = match device {
-                Ok(id) if !id.is_empty() => id,
-                _ => source
-                    .Info()
-                    .and_then(|info| info.DeviceInformation())
-                    .and_then(|device| device.Id())
-                    .unwrap_or_default(),
-            };
-            ExposureAccess::Shared(id)
-        } else {
-            ExposureAccess::Exclusive
-        };
         self.shared_start = (sharing == MediaCaptureSharingMode::SharedReadOnly)
             .then(|| Instant::now() + SHARED_START_WAIT);
         self.capture = Some(capture);
