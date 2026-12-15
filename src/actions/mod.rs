@@ -10,6 +10,7 @@ pub mod chime;
 pub mod ddc;
 pub mod monitors;
 pub mod overlay;
+mod picture_nudge;
 pub mod power;
 mod rescan;
 mod restore_retry;
@@ -167,6 +168,7 @@ pub struct Resolver {
     /// last re-attempted. `None`: nothing outstanding. See `restore_retry`.
     restore_failed_at: Option<std::time::Instant>,
     last_retry: Option<std::time::Instant>,
+    picture_nudge: picture_nudge::PictureNudge,
 }
 
 struct Target {
@@ -193,6 +195,7 @@ impl Resolver {
             rescan_deferred: false,
             restore_failed_at: None,
             last_retry: None,
+            picture_nudge: picture_nudge::PictureNudge::default(),
         };
         r.rescan();
         // Start from a known-lit panel. A previous VISOR killed outright --
@@ -244,6 +247,9 @@ impl Resolver {
     pub fn tick(&mut self, now: std::time::Instant) {
         self.overlay.refresh_black();
         self.retry_restore(now);
+        if self.picture_nudge.take_due(now) {
+            self.overlay.redraw_screen();
+        }
         let mut restore_ddc = false;
         let mut return_to_standby = false;
         if let Some(s) = self.standby.as_mut() {
@@ -373,7 +379,9 @@ impl Resolver {
             None => {}
         }
         let confirmed = self.restore_brightness();
-        self.note_restore(confirmed, std::time::Instant::now());
+        let now = std::time::Instant::now();
+        self.note_restore(confirmed, now);
+        self.picture_nudge.schedule(now);
     }
 
     /// 3. Restore brightness, retried with backoff: a panel that has just

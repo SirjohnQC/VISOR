@@ -5,6 +5,7 @@ use crate::sense::idle::raw_input;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
     CreateSolidBrush, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
 };
@@ -359,6 +360,7 @@ impl Drop for OverlayWindow {
 /// creation to the pump thread; until then `main` keeps using `SpyDisplay`.
 pub struct OverlayControl {
     windows: Vec<OverlayWindow>,
+    alpha: u8,
     black: bool,
     hid_cursor: bool,
 }
@@ -389,8 +391,26 @@ impl OverlayControl {
         }
         Self {
             windows,
+            alpha: 0,
             black: false,
             hid_cursor: false,
+        }
+    }
+
+    /// Redraw the whole screen without visibly changing it: show the overlay
+    /// at the lowest opacity for one composition pass, then hide it. Skipped
+    /// while the overlay is dimming or blacking out. See `picture_nudge`.
+    pub(super) fn redraw_screen(&self) {
+        if self.alpha != 0 {
+            return;
+        }
+        for w in &self.windows {
+            w.set_alpha(1);
+        }
+        // SAFETY: takes no arguments; it waits for the next composition pass.
+        let _ = unsafe { DwmFlush() };
+        for w in &self.windows {
+            w.set_alpha(0);
         }
     }
 
@@ -452,6 +472,7 @@ impl DisplayControl for OverlayControl {
         for w in &self.windows {
             w.set_alpha(alpha);
         }
+        self.alpha = alpha;
         self.black = !click_through_at(alpha);
         self.refresh_cursor();
     }

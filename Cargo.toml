@@ -31,6 +31,7 @@ features = [
     "Win32_UI_Controls",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
     "Foundation_Numerics",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
