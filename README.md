@@ -255,7 +255,9 @@ of 31.25, 62.5, 125 and 250 ms.
 With the defaults, standing up dims the panel at roughly 50 seconds after you
 last moved the mouse, blacks it at roughly 75 seconds, and powers it down
 after about 15 minutes. Input or a confirmed camera sighting starts restoring
-full brightness. A sleeping display follows the wake sequence above.
+full brightness. A sleeping display follows the wake sequence above. The saved
+brightness is read from the monitor just before each dim, so a level you set
+yourself is the one VISOR restores.
 `Degraded` shows a warning-coloured tray icon
 and retries the camera after 30 seconds, 1 minute and 2 minutes, then every 5
 minutes.

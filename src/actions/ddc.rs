@@ -62,6 +62,19 @@ fn restored_brightness(saved: u32, actual: Option<u32>) -> bool {
     actual == Some(saved)
 }
 
+/// The brightness to restore to after the next dim.
+///
+/// With no restore pending, the panel shows the user's own choice, which may
+/// have changed since VISOR opened the monitor. While a restore is pending
+/// the panel shows VISOR's dim, which must not become the restore point.
+fn restore_point(saved: Option<u32>, restore_pending: bool, current: Option<u32>) -> Option<u32> {
+    if restore_pending {
+        saved
+    } else {
+        current.or(saved)
+    }
+}
+
 /// A physical monitor reached over DDC/CI.
 ///
 /// Not `Clone`/`Copy`: it owns exactly one `PHYSICAL_MONITOR` array and
@@ -176,6 +189,12 @@ impl DdcMonitor {
     /// saved brightness, and `Unconfirmed` if brightness was never readable
     /// or the write and readback do not confirm a reduction.
     pub fn set_brightness(&mut self, percent: u8) -> DimOutcome {
+        let current = if self.restore_pending {
+            None
+        } else {
+            self.read_vcp(VCP_BRIGHTNESS)
+        };
+        self.saved = restore_point(self.saved, self.restore_pending, current);
         let Some(saved) = self.saved else {
             return DimOutcome::Unconfirmed;
         };
@@ -255,6 +274,16 @@ mod tests {
         assert!(!restored_brightness(5, Some(1)));
         assert!(!restored_brightness(50, Some(10)));
         assert!(!restored_brightness(50, None));
+    }
+
+    #[test]
+    fn a_dim_restores_to_the_brightness_the_user_set_last() {
+        // Opened at 50, then the user turned it down to 30 by hand.
+        assert_eq!(restore_point(Some(50), false, Some(30)), Some(30));
+        // A failed read keeps what is known.
+        assert_eq!(restore_point(Some(50), false, None), Some(50));
+        // Mid-restore the panel shows VISOR's dim, not the user's choice.
+        assert_eq!(restore_point(Some(50), true, Some(10)), Some(50));
     }
 
     #[test]
