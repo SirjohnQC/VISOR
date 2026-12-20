@@ -42,12 +42,15 @@ This version of VISOR has the following features:
   into the monitor's USB hub, which drops out as the monitor sleeps and wakes.
 - **Wake from standby.** A camera sighting can wake a monitor put to sleep by
   VISOR or by Windows. VISOR checks for a fresh display-on report from Windows
-  and retries if the monitor falls back asleep.
+  and retries if the monitor falls back asleep. If Windows ignores the wake,
+  the retries add other wake methods, and VISOR keeps trying while the camera
+  still sees you.
 - **Motion-triggered checks.** Movement in the camera picture triggers a
   presence check at once, so VISOR reacts sooner when you arrive and checks
   less often while nothing moves.
 - **Speaker standby.** VISOR can try to put a compatible network speaker in
-  standby after the monitor has slept and nothing has played for a set time.
+  standby after the monitor has slept and nothing has played for a set time,
+  and wake it again when the monitor wakes.
 - **A softer greeting chime.** Two short notes that fade out cleanly and are
   not cut off on Bluetooth speakers.
 - **Settings in the window.** Almost every option can be set in the tuning
@@ -193,13 +196,17 @@ Why not DDC/CI power-off, which VISOR used to send? On the monitor this was
 tested on, a DDC power-off left the panel deaf to DDC: no wake command reached
 it, and only its power button brought it back. Sending DDC to that monitor
 while it was in standby hung it until it was unplugged. So VISOR sends no DDC
-while the panel is powered down or waking. VISOR restores any brightness it
+while the panel is powered down or waking, or while Windows reports the
+display off for any reason. A dim in that time uses the overlay. VISOR restores any brightness it
 changed while the black overlay is up, then gives the monitor 15 seconds
 before a later standby request. If it cannot verify the restore, or the
 brightness command was too recent, `Deep` keeps the black overlay up and
 leaves the monitor awake. A rescan carries a pending restore forward for the
 same physical monitor. If Windows cannot identify that monitor, VISOR keeps
 using the overlay until it can verify the restore or VISOR restarts.
+
+If VISOR quits or stops on an error while a monitor it put in standby is
+still off or waking, it wakes the monitor before it exits.
 
 If the webcam is plugged into the monitor's USB ports it can blink out while
 the monitor sleeps or wakes. In `Deep`, for 10 seconds after waking from it,
@@ -411,7 +418,7 @@ about how VISOR will behave on your hardware:
 
 ```
 INFO visor: VISOR starting cfg=Config { ... }
-INFO visor::actions: display target monitor=\\.\DISPLAY1 ddc=true brightness=true
+INFO visor::actions::rescan: display target monitor=\\.\DISPLAY1 ddc=true brightness=true
 INFO visor::ui::tray: tray icon created; VISOR is running
 ```
 
