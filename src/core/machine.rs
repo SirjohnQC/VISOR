@@ -291,7 +291,18 @@ impl Machine {
         match face {
             FaceResult::Face { .. } => {
                 self.face_run = self.face_run.saturating_add(1);
-                if self.face_run >= self.cfg.face_confirm {
+                // On a lit screen, what is enough to wake it is enough to hold
+                // it. Holding only on `face_confirm` sightings in a row let a
+                // flickering detector run the countdown out on someone it
+                // kept seeing (16 Dec 2026), then wake them seconds later.
+                // A wake on probation still needs `face_confirm`, so a false
+                // sighting on a dark screen does not restart the countdown.
+                let holds = if self.state == State::Watching && self.probation.is_none() {
+                    self.cfg.face_confirm.min(self.cfg.wake_confirm)
+                } else {
+                    self.cfg.face_confirm
+                };
+                if self.face_run >= holds {
                     self.miss_streak_start = None;
                 }
             }

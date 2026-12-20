@@ -711,3 +711,49 @@ fn a_held_preview_streams_several_frames_a_second() {
     assert!(frames >= 8, "only {frames} frames in a second");
 }
 mod motion;
+
+#[test]
+fn a_camera_wake_is_asked_for_again_while_the_display_stays_off() {
+    // 16 Dec 2026: a wake gave up after a minute, Windows still reported the
+    // display off, and the camera saw the owner for 2 minutes with nothing
+    // asking again.
+    use crate::app::wake_images::WakeFrame;
+
+    struct DarkDisplay(Arc<AtomicUsize>);
+    impl DisplayControl for DarkDisplay {
+        fn apply(&mut self, _: DisplayLevel) {}
+
+        fn windows_off(&self) -> Option<u32> {
+            Some(1)
+        }
+
+        fn camera_wake(&mut self, _: Option<WakeFrame>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let mut cfg = Config::default();
+    cfg.presence.detector = "face".into();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let present = FaceResult::Face {
+        count: 1,
+        largest_ratio: 0.42,
+    };
+    let mut engine = Engine::new(
+        cfg,
+        Arc::new(FakeIdle::new(Duration::from_secs(120))),
+        Box::new(FakeCamera::new(vec![present; 40])),
+        Box::new(DarkDisplay(Arc::clone(&wakes))),
+    );
+    let now = Instant::now();
+    assert_eq!(engine.tick(now), State::Watching);
+    let mut asked_at = Vec::new();
+    for second in 1..=25 {
+        let before = wakes.load(Ordering::Relaxed);
+        engine.tick(now + Duration::from_secs(second));
+        if wakes.load(Ordering::Relaxed) > before {
+            asked_at.push(second);
+        }
+    }
+    assert_eq!(asked_at, [1, 11, 21]);
+}

@@ -31,7 +31,6 @@ features = [
     "Win32_UI_Controls",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Gdi",
-    "Win32_Graphics_Dwm",
     "Foundation_Numerics",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
@@ -66,6 +65,7 @@ features = [
     # Running as an app: one instance at a time, and start with Windows.
     "Win32_Security",
     "Win32_System_Threading",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_Registry",
 ]
 

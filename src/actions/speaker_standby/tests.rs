@@ -180,6 +180,69 @@ fn on_bluetooth_the_mu_so_defers_to_the_sender() {
 }
 
 #[test]
+fn on_bluetooth_btstatus_says_whether_any_sender_is_playing() {
+    // Recorded from the owner's Mu-so on 19 Dec 2026, phone streaming over
+    // Bluetooth, then a gap between tracks, then nothing connected.
+    let now = Instant::now();
+    let mut replies = Replies::default();
+    for line in [
+        "#NVM PRODUCT MUSO",
+        "#NVM GETSTANDBYSTATUS OFF NETWORK",
+        "#NVM GETINPUT BLUETOOTH",
+    ] {
+        replies.status(line, now).unwrap();
+    }
+    assert_eq!(replies.playback(now), Playback::Bluetooth);
+    for (line, busy, playback) in [
+        (
+            "#NVM BTSTATUS READY CON PLAYING AAC OPEN",
+            true,
+            Playback::Active,
+        ),
+        (
+            "#NVM BTSTATUS READY CON STOPPED AAC OPEN",
+            false,
+            Playback::Quiet,
+        ),
+        (
+            "#NVM BTSTATUS READY PAIR STOPPED NONE OPEN",
+            false,
+            Playback::Quiet,
+        ),
+    ] {
+        assert_eq!(replies.status(line, now).unwrap(), busy, "{line}");
+        assert_eq!(replies.playback(now), playback, "{line}");
+    }
+    assert_eq!(replies.playback(now + TIMEOUT), Playback::Unknown);
+}
+
+#[test]
+fn standby_is_held_until_both_windows_and_the_speaker_are_quiet() {
+    use super::super::hold_reason;
+    assert_eq!(hold_reason(true, true, Playback::Quiet, false), None);
+    assert_eq!(hold_reason(true, true, Playback::Bluetooth, true), None);
+    for (found, windows_quiet, playback, pc) in [
+        (false, true, Playback::Quiet, false),
+        (true, false, Playback::Quiet, true),
+        (true, true, Playback::Active, false),
+        (true, true, Playback::Bluetooth, false),
+        (true, true, Playback::Unknown, true),
+    ] {
+        assert!(hold_reason(found, windows_quiet, playback, pc).is_some());
+    }
+}
+
+#[test]
+fn a_standby_change_is_accepted_or_refused() {
+    let now = Instant::now();
+    let mut replies = Replies::default();
+    assert!(replies.status("#NVM SETSTANDBY FAILED", now).is_err());
+    assert!(!replies.standby_accepted);
+    replies.status("#NVM SETSTANDBY OK", now).unwrap();
+    assert!(replies.standby_accepted);
+}
+
+#[test]
 fn the_first_generation_wire_command_requests_network_standby() {
     assert_eq!(
         tunnel_xml(STANDBY_ON, 4).unwrap(),
@@ -188,13 +251,13 @@ fn the_first_generation_wire_command_requests_network_standby() {
     );
 }
 
-/// Sends a real Mu-so to standby, so the protocol can be checked against the
-/// hardware rather than only against recorded replies. Run alone, with the
-/// speaker's address: `VISOR_MUSO_IP=192.168.1.136 cargo test --lib
-/// a_real_mu_so_goes_to_standby -- --ignored --nocapture`
+/// Sends a real Mu-so to standby and wakes it again, so the protocol can be
+/// checked against the hardware rather than only against recorded replies.
+/// Run alone, with the speaker's address: `VISOR_MUSO_IP=192.168.1.136 cargo
+/// test --lib a_real_mu_so_goes_to_standby_and_wakes -- --ignored --nocapture`
 #[test]
-#[ignore = "sends a real speaker to standby; needs VISOR_MUSO_IP"]
-fn a_real_mu_so_goes_to_standby() {
+#[ignore = "sends a real speaker to standby and back; needs VISOR_MUSO_IP"]
+fn a_real_mu_so_goes_to_standby_and_wakes() {
     let ip: Ipv4Addr = std::env::var("VISOR_MUSO_IP")
         .expect("set VISOR_MUSO_IP")
         .parse()
@@ -216,6 +279,32 @@ fn a_real_mu_so_goes_to_standby() {
     let after = settle(&mut speaker, |s| s == Playback::Standby);
     println!("after: {after:?}");
     assert_eq!(after, Playback::Standby);
+    drop(speaker);
+    if let Err(error) = MuSo::wake(ip) {
+        panic!("wake: {error:?}");
+    }
+    // While it starts up the Mu-so leaves status queries unanswered.
+    std::thread::sleep(Duration::from_secs(5));
+    let mut speaker = MuSo::connect(ip).expect("reconnect");
+    let woken = settle(&mut speaker, |s| {
+        !matches!(s, Playback::Unknown | Playback::Standby)
+    });
+    println!("woken: {woken:?}");
+    assert_ne!(woken, Playback::Standby);
+}
+
+/// Takes a real Mu-so out of standby. Run with VISOR_MUSO_IP set.
+#[test]
+#[ignore = "wakes a real speaker; needs VISOR_MUSO_IP"]
+fn a_real_mu_so_wakes() {
+    let ip: Ipv4Addr = std::env::var("VISOR_MUSO_IP")
+        .expect("set VISOR_MUSO_IP")
+        .parse()
+        .unwrap();
+    let start = Instant::now();
+    let result = MuSo::wake(ip);
+    println!("wake after {:?}: {result:?}", start.elapsed());
+    result.unwrap();
 }
 
 /// Read-only: prints what a real Mu-so says for 8 s, raw and decoded, and

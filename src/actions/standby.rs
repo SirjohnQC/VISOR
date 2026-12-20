@@ -153,6 +153,12 @@ impl StandbyWake {
         matches!(self.phase, Phase::Queued { .. } | Phase::Waking { .. })
     }
 
+    /// The wake just returned by `step` is a resend: an earlier one went
+    /// unconfirmed, or the panel fell back asleep.
+    pub(super) fn is_resending(&self) -> bool {
+        matches!(self.phase, Phase::Waking { resent: true, .. })
+    }
+
     pub fn step(&mut self, now: Instant, report: Option<Report>) -> StandbyStep {
         let fresh = report.filter(|r| r.seq > self.seq_at_down);
         if fresh.is_some_and(|r| !r.on) {
@@ -529,11 +535,13 @@ mod tests {
         let (mut w, t0) = asleep_then_woken(ms(100));
         let sent = t0 + MIN_OFF_DWELL;
         assert_eq!(w.step(sent, report(OFF, 2)), StandbyStep::Send);
+        assert!(!w.is_resending());
         assert_eq!(w.step(sent + secs(1), report(OFF, 2)), StandbyStep::Wait);
         assert_eq!(
             w.step(sent + WakeWatch::RETRY, report(OFF, 2)),
             StandbyStep::Send
         );
+        assert!(w.is_resending());
         assert_eq!(
             w.step(sent + WakeWatch::GIVE_UP, report(OFF, 2)),
             StandbyStep::Settled

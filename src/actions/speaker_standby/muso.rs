@@ -11,6 +11,9 @@ const PORT: u16 = 15555;
 const TIMEOUT: Duration = Duration::from_secs(3);
 const QUERY_INTERVAL: Duration = Duration::from_secs(1);
 const STANDBY_ON: &str = "SETSTANDBY ON";
+const STANDBY_OFF: &str = "SETSTANDBY OFF";
+const WAKE_RESEND: Duration = Duration::from_secs(2);
+const WAKE_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Playback {
@@ -59,7 +62,35 @@ impl MuSo {
         Ok(speaker)
     }
 
-    pub(super) fn playback(&mut self, now: Instant) -> io::Result<Playback> {
+    /// Takes the speaker out of standby. Its OK reply went missing in 2 of
+    /// 4 live tries on 19 Dec 2026 although it woke, so a status of OFF also
+    /// counts, and the command is resent until one arrives.
+    pub(super) fn wake(ip: Ipv4Addr) -> io::Result<()> {
+        let mut speaker = Self::connect(ip)?;
+        let start = Instant::now();
+        let mut sent: Option<Instant> = None;
+        loop {
+            let now = Instant::now();
+            speaker.read(now)?;
+            if speaker.replies.standby_accepted || speaker.replies.standby == Some(false) {
+                return Ok(());
+            }
+            if now.saturating_duration_since(start) >= WAKE_TIMEOUT {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Mu-so did not answer the wake",
+                ));
+            }
+            if sent.is_none_or(|at| now.saturating_duration_since(at) >= WAKE_RESEND) {
+                speaker.tunnel(STANDBY_OFF)?;
+                speaker.tunnel("GETSTANDBYSTATUS")?;
+                sent = Some(now);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn read(&mut self, now: Instant) -> io::Result<bool> {
         let mut busy = false;
         let mut buffer = [0_u8; 4096];
         for _ in 0..4 {
@@ -70,6 +101,11 @@ impl MuSo {
                 Err(e) => return Err(e),
             }
         }
+        Ok(busy)
+    }
+
+    pub(super) fn playback(&mut self, now: Instant) -> io::Result<Playback> {
+        let busy = self.read(now)?;
         let playback = self.replies.playback(now);
         if playback == Playback::Unknown
             && now.saturating_duration_since(self.replies.last_status.unwrap_or(self.opened))
@@ -84,7 +120,9 @@ impl MuSo {
             self.query_at = now + QUERY_INTERVAL;
             self.tunnel("GETSTANDBYSTATUS")?;
             self.tunnel("GETINPUT")?;
-            if self.replies.bluetooth != Some(true) {
+            if self.replies.bluetooth == Some(true) {
+                self.tunnel("BTSTATUS")?;
+            } else {
                 self.tunnel("GETVIEWSTATE")?;
             }
         }
@@ -145,6 +183,9 @@ struct Replies {
     last_view: Option<Instant>,
     bluetooth: Option<bool>,
     last_input: Option<Instant>,
+    bt_quiet: bool,
+    last_bt: Option<Instant>,
+    standby_accepted: bool,
 }
 
 impl Replies {
@@ -158,7 +199,11 @@ impl Replies {
             return Playback::Standby;
         }
         if self.bluetooth == Some(true) && fresh(self.last_input) {
-            return Playback::Bluetooth;
+            return match (fresh(self.last_bt), self.bt_quiet) {
+                (false, _) => Playback::Bluetooth,
+                (true, true) => Playback::Quiet,
+                (true, false) => Playback::Active,
+            };
         }
         if !fresh(self.last_view) {
             return Playback::Unknown;
@@ -272,8 +317,21 @@ impl Replies {
                     self.last_input = Some(now);
                 }
             }
-            Some("SETSTANDBY") if words.next() != Some("OK") => {
-                return Err(io::Error::other("Mu-so refused standby"));
+            // "BTSTATUS READY CON PLAYING AAC OPEN": the link is PAIR when no
+            // sender is connected, and the play state covers any sender.
+            Some("BTSTATUS") => {
+                let link = words.nth(1);
+                let play = words.next();
+                self.bt_quiet =
+                    link != Some("CON") || matches!(play, Some("STOPPED" | "PAUSED" | "IDLE"));
+                self.last_bt = Some(now);
+                return Ok(!self.bt_quiet);
+            }
+            Some("SETSTANDBY") => {
+                if words.next() != Some("OK") {
+                    return Err(io::Error::other("Mu-so refused a standby change"));
+                }
+                self.standby_accepted = true;
             }
             _ => {}
         }

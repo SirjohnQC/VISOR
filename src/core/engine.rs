@@ -64,6 +64,11 @@ pub type SettlingFlag = Arc<AtomicBool>;
 /// faster would cost real CPU for little visible gain.
 const PREVIEW_CADENCE: Duration = Duration::from_millis(100);
 
+/// How often to ask again for a camera wake while Windows still reports the
+/// display off and someone is in view. A wake still being tried ignores the
+/// request, so this only restarts one that gave up.
+const CAMERA_WAKE_REPEAT: Duration = Duration::from_secs(10);
+
 const CHECK_SAMPLES: usize = 10;
 const CHECK_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -73,6 +78,8 @@ pub struct Engine {
     camera: Box<dyn Camera>,
     display: Box<dyn DisplayControl>,
     last_windows_wake: Option<u32>,
+    /// When the engine last asked the display to wake for the camera.
+    last_camera_wake: Option<Instant>,
     wake_images_enabled: bool,
     camera_open: bool,
     cadence: Duration,
@@ -129,6 +136,7 @@ impl Engine {
             camera,
             display,
             last_windows_wake: None,
+            last_camera_wake: None,
             wake_images_enabled: crate::logging::high(&cfg.log.level),
             camera_open: false,
             cadence: Duration::from_secs(1),
@@ -372,9 +380,19 @@ impl Engine {
         self.update_speaker_standby(state == State::Deep);
         let windows_sleep = self.new_windows_sleep();
         let mut frame = self.camera.take_wake_frame();
+        // A wake that failed leaves the display off with no new report. On
+        // 16 Dec 2026 the camera then saw the owner for 2 minutes while
+        // nothing asked again, so ask again while someone is in view.
+        let still_dark = self.display.windows_off().is_some()
+            && self
+                .last_camera_wake
+                .is_some_and(|at| now.saturating_duration_since(at) >= CAMERA_WAKE_REPEAT);
         if matches!(event, Some(WakeEvent::Woke { .. }))
-            || (face.is_some() && windows_sleep.is_some() && self.machine.camera_wake_ready())
+            || (face.is_some()
+                && (windows_sleep.is_some() || still_dark)
+                && self.machine.camera_wake_ready())
         {
+            self.last_camera_wake = Some(now);
             if let Some(report) = windows_sleep {
                 self.last_windows_wake = Some(report);
             }

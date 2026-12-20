@@ -69,6 +69,8 @@ fn worker(rx: Receiver<Request>, revision: &AtomicU64, display_asleep: &AtomicBo
 fn watch_requests(rx: Receiver<Request>, revision: &AtomicU64, display_asleep: &AtomicBool) {
     let Ok(mut request) = rx.recv() else { return };
     let mut watch = None;
+    // The speaker VISOR put in standby, so it can be woken with the display.
+    let mut slept = None;
     loop {
         let allowed = || {
             display_asleep.load(Ordering::Acquire) && revision.load(Ordering::Acquire) == request.0
@@ -79,8 +81,16 @@ fn watch_requests(rx: Receiver<Request>, revision: &AtomicU64, display_asleep: &
         {
             let watch = watch.get_or_insert_with(Watch::new);
             watch.tick(cfg, ip, allowed);
+            if watch.slept {
+                slept = Some(ip);
+            }
         } else {
             watch = None;
+            if (request.1.is_none() || !display_asleep.load(Ordering::Acquire))
+                && let Some(ip) = slept.take()
+            {
+                wake(ip);
+            }
         }
 
         let wait = if watch.as_ref().is_some_and(|watch| !watch.done) {
@@ -104,12 +114,48 @@ fn watch_requests(rx: Receiver<Request>, revision: &AtomicU64, display_asleep: &
     }
 }
 
+fn wake(ip: Ipv4Addr) {
+    for attempt in 1..=2 {
+        match MuSo::wake(ip) {
+            Ok(()) => {
+                tracing::info!("Mu-so woken with the display");
+                return;
+            }
+            Err(error) => tracing::warn!(%error, attempt, "Mu-so wake failed"),
+        }
+    }
+}
+
+/// Why the speaker is not yet counted as quiet, or None when it is.
+fn hold_reason(
+    output_found: bool,
+    windows_quiet: bool,
+    playback: Playback,
+    pc_connected: bool,
+) -> Option<&'static str> {
+    match playback {
+        _ if !output_found => Some("Windows output not found; check windows_output"),
+        _ if !windows_quiet => Some("Windows is playing to the speaker"),
+        Playback::Quiet => None,
+        // The Mu-so cannot report play state on Bluetooth with older
+        // firmware. Silence from Windows only proves it is quiet when this
+        // PC is the connected sender; a phone could be playing otherwise.
+        Playback::Bluetooth if pc_connected => None,
+        Playback::Bluetooth => Some("Bluetooth sender is not this PC"),
+        Playback::Active => Some("speaker is playing, or on an input that cannot report it"),
+        Playback::Unknown | Playback::Standby => Some("waiting for the speaker's status"),
+    }
+}
+
 struct Watch {
     speaker: Option<MuSo>,
     output: Option<OutputWatch>,
     quiet: QuietPeriod,
     retry_at: Instant,
     sent_at: Option<Instant>,
+    /// The last hold reason logged; None until the first check.
+    held: Option<Option<&'static str>>,
+    slept: bool,
     done: bool,
 }
 
@@ -121,6 +167,8 @@ impl Watch {
             quiet: QuietPeriod::default(),
             retry_at: Instant::now(),
             sent_at: None,
+            held: None,
+            slept: false,
             done: false,
         }
     }
@@ -159,6 +207,7 @@ impl Watch {
         if playback == Playback::Standby {
             if self.sent_at.is_some() {
                 tracing::info!("Mu-so confirmed standby");
+                self.slept = true;
             }
             self.done = true;
             self.speaker = None;
@@ -172,15 +221,17 @@ impl Watch {
             return Ok(());
         }
         let windows_quiet = output.quiet(now)?;
-        let quiet = windows_quiet
-            && match playback {
-                Playback::Quiet => true,
-                // The Mu-so cannot report play state on Bluetooth. Silence
-                // from Windows only proves it is quiet when this PC is the
-                // connected sender; a phone could be playing otherwise.
-                Playback::Bluetooth => output.connected(),
-                _ => false,
-            };
+        let held = hold_reason(output.found(), windows_quiet, playback, output.connected());
+        if self.held != Some(held) {
+            self.held = Some(held);
+            match held {
+                Some(reason) => tracing::info!(reason, "Mu-so standby held"),
+                None => {
+                    tracing::info!(period = ?cfg.quiet_period, "Mu-so quiet; standby after the quiet period")
+                }
+            }
+        }
+        let quiet = held.is_none();
         if self.quiet.ready(now, quiet, cfg.quiet_period) && allowed() {
             speaker.standby()?;
             self.sent_at = Some(now);

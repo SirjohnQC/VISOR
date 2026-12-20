@@ -52,6 +52,11 @@ impl OutputWatch {
         Ok(self.found)
     }
 
+    /// Whether Windows lists a matching output, connected or not.
+    pub(super) fn found(&self) -> bool {
+        self.found
+    }
+
     /// Whether a matching output is connected right now. For a Bluetooth
     /// speaker that means this PC holds the audio link.
     pub(super) fn connected(&self) -> bool {

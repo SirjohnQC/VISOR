@@ -111,6 +111,15 @@ fn a_monitor_with_no_pending_restore_is_not_written_to() {
 }
 
 #[test]
+fn no_brightness_ddc_while_windows_has_the_display_off() {
+    // 16 Dec 2026: a dim sent to a panel in standby was refused, and DDC
+    // dimming was written off until a retry three minutes later.
+    assert!(ddc_brightness_allowed(false, false));
+    assert!(!ddc_brightness_allowed(false, true));
+    assert!(!ddc_brightness_allowed(true, false));
+}
+
+#[test]
 fn the_channel_display_forwards_levels_without_touching_windows() {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut d = ChannelDisplay { tx };

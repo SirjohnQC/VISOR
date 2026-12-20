@@ -10,13 +10,13 @@ pub mod chime;
 pub mod ddc;
 pub mod monitors;
 pub mod overlay;
-mod picture_nudge;
 pub mod power;
 mod rescan;
 mod restore_retry;
 pub use restore_retry::brightness_to_keep;
 pub mod speaker_standby;
 pub mod standby;
+mod wake_probe;
 
 /// How long after VISOR powers the panel down or wakes it that a display
 /// change is taken to be VISOR's own doing. The test monitor reported one 2 s
@@ -100,6 +100,12 @@ fn restore_attempts(restore_pending: bool) -> usize {
     if restore_pending { 5 } else { 0 }
 }
 
+/// Whether a dim or restore may talk DDC to the panel now. Not while VISOR is
+/// powering it down or up, and not while Windows has it off.
+fn ddc_brightness_allowed(in_power_change: bool, panel_off: bool) -> bool {
+    !in_power_change && !panel_off
+}
+
 /// What `Engine` holds instead of the real display stack.
 ///
 /// Ruling F8: the resolver cannot live on the engine thread. Overlay windows
@@ -168,7 +174,6 @@ pub struct Resolver {
     /// last re-attempted. `None`: nothing outstanding. See `restore_retry`.
     restore_failed_at: Option<std::time::Instant>,
     last_retry: Option<std::time::Instant>,
-    picture_nudge: picture_nudge::PictureNudge,
 }
 
 struct Target {
@@ -195,7 +200,6 @@ impl Resolver {
             rescan_deferred: false,
             restore_failed_at: None,
             last_retry: None,
-            picture_nudge: picture_nudge::PictureNudge::default(),
         };
         r.rescan();
         // Start from a known-lit panel. A previous VISOR killed outright --
@@ -247,16 +251,20 @@ impl Resolver {
     pub fn tick(&mut self, now: std::time::Instant) {
         self.overlay.refresh_black();
         self.retry_restore(now);
-        if self.picture_nudge.take_due(now) {
-            self.overlay.redraw_screen();
-        }
         let mut restore_ddc = false;
         let mut return_to_standby = false;
         if let Some(s) = self.standby.as_mut() {
             let report = power::display_report();
             match s.step(now, report) {
                 standby::StandbyStep::Wait => {}
-                standby::StandbyStep::Send => broadcast::wake(),
+                standby::StandbyStep::Send => {
+                    if s.is_resending() {
+                        wake_probe::log_blockers();
+                        broadcast::wake_harder();
+                    } else {
+                        broadcast::wake();
+                    }
+                }
                 standby::StandbyStep::Sleep => return_to_standby = true,
                 standby::StandbyStep::Settled => {
                     self.power_changed_at = Some(now);
@@ -379,9 +387,7 @@ impl Resolver {
             None => {}
         }
         let confirmed = self.restore_brightness();
-        let now = std::time::Instant::now();
-        self.note_restore(confirmed, now);
-        self.picture_nudge.schedule(now);
+        self.note_restore(confirmed, std::time::Instant::now());
     }
 
     /// 3. Restore brightness, retried with backoff: a panel that has just
@@ -512,17 +518,23 @@ impl Resolver {
             self.power_down_standby();
             return;
         }
+        // DDC to a panel in standby is what hung the test monitor, and a write
+        // it refuses would also mark DDC brightness as broken. Windows turns
+        // the display off by itself too, and a wake can fail and leave it off.
+        let ddc_ok = ddc_brightness_allowed(
+            self.in_power_change(std::time::Instant::now()),
+            power::display_report().is_some_and(|report| !report.on),
+        );
         if level == DisplayLevel::Black {
             self.overlay.apply(level);
             // Restore under the Away overlay so DDC can settle before Deep.
-            if !self.in_power_change(std::time::Instant::now()) {
+            if ddc_ok {
                 let confirmed = self.restore_brightness();
                 self.note_restore(confirmed, std::time::Instant::now());
             }
             return;
         }
-        if matches!(level, DisplayLevel::Dim(_)) && self.in_power_change(std::time::Instant::now())
-        {
+        if matches!(level, DisplayLevel::Dim(_)) && !ddc_ok {
             self.overlay.apply(level);
             return;
         }

@@ -111,7 +111,6 @@ impl Resolver {
         if confirmed {
             self.restore_failed_at = None;
             self.last_retry = None;
-            self.picture_nudge.schedule(now);
         }
     }
 }

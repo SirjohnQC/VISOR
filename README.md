@@ -178,9 +178,16 @@ A camera wake from standby started by Windows has no such delay.
 
 If Windows reported the display off, VISOR waits for a fresh display-on report
 (`GUID_CONSOLE_DISPLAY_STATE`). It retries every 3 seconds for up to a minute.
+Each retry also sends `SC_MONITORPOWER` on, a one-off `ES_DISPLAY_REQUIRED`
+request and a 1-pixel mouse move there and back, because Windows has been seen
+to ignore the zero-distance move for a minute at a time. If the minute runs out
+while the camera still sees someone and Windows still reports the display off,
+VISOR starts a new wake every 10 seconds.
 For 30 seconds after confirmation, VISOR watches for the display to fall asleep
 again and retries if needed. Windows can also wake the display on real input.
-VISOR ignores its own simulated move when measuring how long you have been away.
+VISOR ignores its own simulated moves when measuring how long you have been away.
+While the screen is on and nothing is on probation, one sighting restarts the
+dimming countdown, the same number that wakes the screen.
 
 Why not DDC/CI power-off, which VISOR used to send? On the monitor this was
 tested on, a DDC power-off left the panel deaf to DDC: no wake command reached
@@ -339,10 +346,15 @@ Speaker standby requires a quiet period while the display is asleep. VISOR
 normally checks playback on both the selected Windows output and the speaker.
 Playback restarts the period, and waking the display cancels it. An open
 Windows playback stream can defer standby even during a silent passage.
-The Mu-so cannot report playback on Bluetooth. In that mode, VISOR uses the
-Windows playback state only while the matching output is connected to this PC.
-Analogue and optical inputs defer standby because VISOR cannot confirm that
+On Bluetooth, VISOR asks the Mu-so whether any connected sender, such as a
+phone, is playing. If the speaker does not answer that question, VISOR uses
+the Windows playback state only while the matching output is connected to this
+PC. Analogue and optical inputs defer standby because VISOR cannot confirm that
 they are quiet. A black overlay alone leaves the speaker timer idle.
+
+When the display wakes, VISOR takes the speaker out of standby, but only if
+VISOR put it there. The log says why standby is held ("Mu-so standby held")
+each time the reason changes.
 If VISOR cannot find the output, check its name in Windows **Settings > System > Sound**.
 Update `windows_output` to match part of that name.
 

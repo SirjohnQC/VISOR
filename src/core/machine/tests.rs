@@ -228,7 +228,9 @@ fn walks_the_full_ladder_on_one_unbroken_streak() {
 }
 
 #[test]
-fn one_isolated_face_hit_does_not_reset_the_streak() {
+fn one_isolated_face_hit_on_a_lit_screen_resets_the_streak() {
+    // 16 Dec 2026: a detector that saw the owner on every other probe let
+    // the screen dim while they sat there. One sighting wakes, so one holds.
     let mut m = machine();
     let t0 = into_watching(&mut m);
 
@@ -237,7 +239,6 @@ fn one_isolated_face_hit_does_not_reset_the_streak() {
         FaceResult::NoFace,
         t0 + Duration::from_secs(1),
     );
-    // a single hit amid misses — face_confirm is 2, so the streak survives
     m.step(
         Duration::from_secs(41),
         PRESENT,
@@ -248,7 +249,13 @@ fn one_isolated_face_hit_does_not_reset_the_streak() {
         FaceResult::NoFace,
         t0 + Duration::from_secs(21),
     );
-    assert_eq!(s, State::Dimmed, "streak measured from the original miss");
+    assert_eq!(s, State::Watching, "the sighting restarted the countdown");
+    let (s, _) = m.step(
+        Duration::from_secs(71),
+        FaceResult::NoFace,
+        t0 + Duration::from_secs(41),
+    );
+    assert_eq!(s, State::Dimmed, "streak measured from the miss after it");
 }
 
 #[test]
@@ -497,39 +504,34 @@ fn probation_preserves_the_miss_streak() {
 /// "2 consecutive hits" from "2 hits ever". Deleting `self.face_run = 0;`
 /// from update_streak's NoFace arm currently survives the whole suite.
 #[test]
-fn non_consecutive_face_hits_do_not_clear_the_streak() {
+fn non_consecutive_face_hits_do_not_confirm_a_wake() {
     let mut m = machine();
-    let t0 = into_watching(&mut m);
+    let t0 = into_rung(&mut m, State::Away);
 
-    // Face, NoFace, Face — two hits in total, but never two in a row.
+    // Wake, NoFace, Face: two hits in total, but never two in a row.
     m.step(
-        Duration::from_secs(31),
-        FaceResult::NoFace,
-        t0 + Duration::from_secs(1),
-    );
-    m.step(
-        Duration::from_secs(33),
+        Duration::from_secs(999),
         PRESENT,
-        t0 + Duration::from_secs(3),
+        t0 + Duration::from_secs(47),
     );
     m.step(
-        Duration::from_secs(35),
+        Duration::from_secs(999),
         FaceResult::NoFace,
-        t0 + Duration::from_secs(5),
+        t0 + Duration::from_secs(49),
     );
     m.step(
-        Duration::from_secs(37),
+        Duration::from_secs(999),
         PRESENT,
-        t0 + Duration::from_secs(7),
+        t0 + Duration::from_secs(51),
     );
     let (s, _) = m.step(
-        Duration::from_secs(51),
+        Duration::from_secs(999),
         FaceResult::NoFace,
-        t0 + Duration::from_secs(21),
+        t0 + Duration::from_secs(58),
     );
     assert_eq!(
         s,
-        State::Dimmed,
+        State::Away,
         "face_confirm is consecutive, not cumulative"
     );
 }
