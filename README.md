@@ -12,12 +12,12 @@
 
 ## Download
 
-VISOR v0.1.2 is available for Windows 10 and 11 (x64).
+VISOR v0.1.3 is available for Windows 10 and 11 (x64).
 
-- [Portable ZIP](https://github.com/Torashin/VISOR/releases/download/v0.1.2/VISOR-v0.1.2-windows-x64-portable.zip).
+- [Portable ZIP](https://github.com/Torashin/VISOR/releases/download/v0.1.3/VISOR-v0.1.3-windows-x64-portable.zip).
   Extract it to a writable folder and run `visor.exe`. The included
   `visor.portable` file keeps config and logs in that folder.
-- [Standalone `visor.exe`](https://github.com/Torashin/VISOR/releases/download/v0.1.2/visor.exe).
+- [Standalone `visor.exe`](https://github.com/Torashin/VISOR/releases/download/v0.1.3/visor.exe).
   Save it in a folder of your choice and run it. By default, config and logs
   go in `%APPDATA%\VISOR`.
 
