@@ -11,6 +11,31 @@ pub enum State {
     Degraded,
 }
 
+impl State {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            State::Active => 0,
+            State::Watching => 1,
+            State::Dimmed => 2,
+            State::Away => 3,
+            State::Deep => 4,
+            State::Paused => 5,
+            State::Degraded => 6,
+        }
+    }
+    pub fn from_u8(v: u8) -> State {
+        match v {
+            1 => State::Watching,
+            2 => State::Dimmed,
+            3 => State::Away,
+            4 => State::Deep,
+            5 => State::Paused,
+            6 => State::Degraded,
+            _ => State::Active,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DisplayLevel {
     Full,
@@ -42,6 +67,15 @@ pub enum Effect {
     SetAwakeHold(bool),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum PresenceEvidence {
+    #[default]
+    Unverified,
+    Empty,
+    Acquiring,
+    Occupied,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Pause,
@@ -58,5 +92,11 @@ pub enum Command {
     /// The engine handles it alone, because what it changes is what the engine
     /// does with the camera, not what the machine believes about presence.
     SetPreview(bool),
+    /// Play the greeting jingle now, through the configured speaker, so the
+    /// user can check it works. Ignores `enabled` and the cooldown. Engine
+    /// only, like `SetPreview`.
+    TestChime,
+    /// Coalesced notification from the active camera reader.
+    CameraFrame,
     Quit,
 }

@@ -1,11 +1,26 @@
 //! Hardware integration tests. Run explicitly:
 //!   cargo test --test hardware -- --ignored --nocapture --test-threads=1
 
-use visor::actions::{Resolver, ddc::DdcMonitor, monitors};
+use visor::actions::{
+    Resolver,
+    ddc::{DdcMonitor, DimOutcome},
+    monitors,
+};
 use visor::config::DisplayConfig;
 use visor::core::types::DisplayLevel;
 use visor::core::types::FaceResult;
-use visor::sense::camera::{Camera, WinRtCamera};
+use visor::sense::camera::{Camera, CaptureState, CaptureStatus, WinRtCamera};
+
+/// Tests that power the monitor off can leave it needing its power button,
+/// or (seen once) a wall-plug power cycle. They run only when asked for by
+/// name with `VISOR_POWER_TESTS=1`, never as part of a plain `--ignored` run.
+fn power_tests_allowed() -> bool {
+    let ok = std::env::var("VISOR_POWER_TESTS").is_ok_and(|v| v == "1");
+    if !ok {
+        println!("SKIP: powers the monitor off; set VISOR_POWER_TESTS=1 to run");
+    }
+    ok
+}
 
 /// Opens the first monitor over DDC/CI, or prints why not and returns `None`.
 ///
@@ -62,6 +77,29 @@ fn detects_a_face_and_reports_a_plausible_ratio() {
 }
 
 #[test]
+#[ignore = "requires a webcam; opens it twice"]
+fn the_camera_reopens_after_preview() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let status = CaptureStatus::default();
+    let mut cam = WinRtCamera::new("").with_capture_status(status.clone());
+
+    for preview in [true, false] {
+        cam.set_preview(preview);
+        assert_eq!(status.get(), CaptureState::Closed);
+        cam.open();
+        assert_eq!(status.get(), CaptureState::Streaming);
+        let got_frame = (0..10).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            cam.probe() != FaceResult::Unknown
+        });
+        cam.close();
+        assert_eq!(status.get(), CaptureState::Closed);
+        assert!(got_frame, "no usable camera frame with preview={preview}");
+        assert_eq!(cam.probe(), FaceResult::Unknown);
+    }
+}
+
+#[test]
 #[ignore = "requires a DDC/CI-capable monitor"]
 fn brightness_round_trips_and_reports_honestly() {
     let Some(mut d) = first_ddc_monitor() else {
@@ -75,8 +113,8 @@ fn brightness_round_trips_and_reports_honestly() {
     println!("saved brightness: {saved}");
 
     let took = d.set_brightness(30);
-    println!("set_brightness(30) confirmed by readback: {took}");
-    // With Windows HDR ON this is expected to be false — that is the whole
+    println!("set_brightness(30): {took:?}");
+    // With Windows HDR ON this is expected to be `Unconfirmed` — that is the whole
     // point of the readback, and it is not a test failure.
 
     // NOTE: `saved` is an absolute VCP value, not a percentage, so
@@ -84,11 +122,21 @@ fn brightness_round_trips_and_reports_honestly() {
     // wrong — it would ask for `saved`% of `saved`, not "restore to
     // `saved`". Restoring must go through `restore_brightness()`.
     d.restore_brightness();
+    if saved <= 1 {
+        assert_eq!(
+            took,
+            DimOutcome::AtFloor,
+            "a monitor at minimum brightness cannot dim over DDC"
+        );
+    }
 }
 
 #[test]
 #[ignore = "physically powers the monitor off and on"]
 fn power_off_and_on_round_trips() {
+    if !power_tests_allowed() {
+        return;
+    }
     let Some(mut d) = first_ddc_monitor() else {
         return;
     };
@@ -193,4 +241,145 @@ fn the_preview_path_produces_a_real_picture() {
         println!("largest face ratio {r:.3}");
         assert!(r > 0.0 && r <= 1.0, "implausible ratio {r}");
     }
+}
+
+#[test]
+#[ignore = "plays a sound; set VISOR_SPEAKER to try a specific (e.g. Bluetooth) speaker"]
+fn plays_the_greeting_chime() {
+    use visor::actions::chime;
+    use visor::config::ChimeConfig;
+    let _ = tracing_subscriber::fmt().with_env_filter("info").try_init();
+
+    // SAFETY: initialises COM for this test thread, which every call below
+    // runs on.
+    let com = unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_MULTITHREADED,
+        )
+    };
+    assert!(com.is_ok(), "COM: {com:?}");
+
+    println!("output devices Windows knows:");
+    for (name, connected) in chime::speakers().expect("enumerate speakers") {
+        let state = if connected {
+            "connected"
+        } else {
+            "not connected"
+        };
+        println!("  {name}  ({state})");
+    }
+
+    let cfg = ChimeConfig {
+        enabled: true,
+        speaker: std::env::var("VISOR_SPEAKER").unwrap_or_default(),
+        ..ChimeConfig::default()
+    };
+    println!(
+        "playing on: {}",
+        if cfg.speaker.is_empty() {
+            "default output"
+        } else {
+            &cfg.speaker
+        }
+    );
+    chime::play_now(&cfg).expect("chime played");
+}
+
+/// Diagnostic, not a pass/fail check: can this monitor be woken over DDC/CI
+/// after a DDC power-off, and under what conditions?
+///
+/// Powers the panel off, then once a second for 30 seconds tries to wake it,
+/// both through the original handle and through a freshly enumerated one,
+/// reading the power mode back each time. Reports whether Windows still sees
+/// the monitor while it is off. As a last resort it sends the Windows
+/// display-on broadcast. If none of that works, the power button is the only
+/// way back, so run this only at the desk.
+#[test]
+#[ignore = "physically powers the monitor off; may need the power button"]
+fn ddc_wake_diagnostic() {
+    if !power_tests_allowed() {
+        return;
+    }
+    use std::time::{Duration, Instant};
+    let Some(mut d) = first_ddc_monitor() else {
+        return;
+    };
+    println!("power state before: {:?}", d.power_state());
+    println!("power off accepted: {}", d.set_power(false));
+    let off_at = Instant::now();
+    std::thread::sleep(Duration::from_secs(3));
+    println!("power state after off: {:?}", d.power_state());
+
+    for _ in 0..30 {
+        let secs = off_at.elapsed().as_secs();
+        let seen = monitors::enumerate();
+        let old_write = d.set_power(true);
+        let old_state = d.power_state();
+        let (fresh_write, fresh_state) = match seen.first().and_then(|m| DdcMonitor::open(m.handle))
+        {
+            Some(mut f) => (Some(f.set_power(true)), f.power_state()),
+            None => (None, None),
+        };
+        println!(
+            "t={secs:>2}s monitors_seen={} old: write={old_write} state={old_state:?} \
+             fresh: write={fresh_write:?} state={fresh_state:?}",
+            seen.len()
+        );
+        if old_state == Some(1) || fresh_state == Some(1) {
+            println!("RESULT: woke over DDC/CI after {secs}s");
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
+    println!("no DDC wake in 30s; trying the Windows display-on broadcast");
+    visor::actions::broadcast::set_power(true);
+    std::thread::sleep(Duration::from_secs(5));
+    let state = monitors::enumerate()
+        .first()
+        .and_then(|m| DdcMonitor::open(m.handle))
+        .and_then(|f| f.power_state());
+    println!("RESULT: no DDC wake; after broadcast power state = {state:?}");
+}
+
+/// Diagnostic: Windows display standby with NOTHING else going on -- no DDC
+/// traffic, no camera -- off for 10 seconds, then the display-on broadcast.
+///
+/// This is as close as VISOR can get to what Windows' own screen-off timeout
+/// does. It exists to tell apart "this monitor cannot wake from standby" from
+/// "DDC traffic during standby hung it", after `windows_standby_diagnostic`
+/// (which polled DDC every 2s) left a monitor needing a wall-plug power cycle.
+/// Do not touch the mouse or keyboard while it runs.
+#[test]
+#[ignore = "turns the display off via Windows standby for 10s"]
+fn quiet_windows_standby() {
+    if !power_tests_allowed() {
+        return;
+    }
+    println!("display off (SC_MONITORPOWER 2)");
+    visor::actions::broadcast::set_power(false);
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    println!("display on (SC_MONITORPOWER -1)");
+    visor::actions::broadcast::set_power(true);
+}
+
+/// Diagnostic: Windows display standby, woken by a zero-distance mouse move
+/// instead of the display-on broadcast.
+///
+/// `quiet_windows_standby` showed the broadcast is not enough on this monitor:
+/// it started to wake, then went back to sleep, while a real mouse wiggle woke
+/// it. No DDC traffic and no camera, as in that test. Hands off the mouse and
+/// keyboard while it runs.
+#[test]
+#[ignore = "turns the display off via Windows standby for 10s"]
+fn standby_woken_by_input() {
+    if !power_tests_allowed() {
+        return;
+    }
+    println!("display off (SC_MONITORPOWER 2)");
+    visor::actions::broadcast::set_power(false);
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    println!("wake: zero-distance mouse move");
+    visor::actions::broadcast::wake();
 }

@@ -21,15 +21,23 @@ pub enum CameraVerdict {
     NoFaceSeen,
     /// A face was seen, but smaller than `min_face_ratio`, so the state machine
     /// downgrades it to `NoFace` and will dim on the user anyway.
-    TooFar { best: f32, needed: f32 },
+    TooFar {
+        best: f32,
+        needed: f32,
+    },
     /// A face was seen and it clears the threshold.
-    Good { best: f32, needed: f32 },
+    Good {
+        best: f32,
+        needed: f32,
+    },
+    NoPersonAtDesk,
+    PersonAtDesk,
 }
 
 impl CameraVerdict {
     /// True when VISOR would actually register the user as present.
     pub fn is_ok(self) -> bool {
-        matches!(self, CameraVerdict::Good { .. })
+        matches!(self, Self::Good { .. } | Self::PersonAtDesk)
     }
 
     /// A single line fit for the tray tooltip and the log.
@@ -39,6 +47,10 @@ impl CameraVerdict {
     /// this check, and making them compute it themselves would be unkind.
     pub fn message(self) -> String {
         match self {
+            Self::PersonAtDesk => "Camera sees a person at the desk.".to_string(),
+            Self::NoPersonAtDesk => {
+                "Camera works, but no person met the desk settings.".to_string()
+            }
             CameraVerdict::Unavailable => {
                 "Camera unavailable — covered, unplugged, in use by another app, \
                  or blocked by privacy settings. VISOR will not dim while it \

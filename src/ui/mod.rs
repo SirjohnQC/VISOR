@@ -1,3 +1,4 @@
+pub mod choices;
 pub mod controls;
 pub mod signal;
 pub mod theme;

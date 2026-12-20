@@ -16,8 +16,7 @@ use std::thread;
 use visor::actions::{ChannelDisplay, Resolver};
 use visor::config::Config;
 use visor::core::engine::Engine;
-use visor::core::types::DisplayLevel;
-use visor::sense::camera::WinRtCamera;
+use visor::sense::camera::{CaptureStatus, WinRtCamera};
 use visor::sense::idle::Win32Idle;
 
 /// Report a startup failure that happens before there is anywhere to log it.
@@ -49,7 +48,7 @@ fn main() {
     // Load once with defaults so we know what level to log at, then re-read
     // through the logger so parse failures are actually recorded.
     let bootstrap = Config::load_or_default(&path);
-    let _guard = match visor::logging::init(&bootstrap.log.level) {
+    let (_guard, log) = match visor::logging::init(&bootstrap.log.level) {
         Ok(g) => g,
         Err(e) => {
             // The only path in the program with nowhere to log to, because
@@ -59,14 +58,39 @@ fn main() {
             // no log, and no clue why.
             fatal(&format!(
                 "VISOR could not start.\n\nLogging could not be initialised: {e}\n\n\
-                 Check that %APPDATA%\\VISOR is writable."
+                 Check that {} is writable.",
+                visor::app::paths::data_dir().display()
             ));
             return;
         }
     };
 
+    // One VISOR per session. A second launch (often a double-click while
+    // autostart already started one) asks the first to show its window.
+    let instance = match visor::app::instance::claim() {
+        visor::app::instance::Claim::First(i) => Some(i),
+        visor::app::instance::Claim::AlreadyRunning => {
+            tracing::info!("VISOR is already running; asked it to show its window");
+            return;
+        }
+        visor::app::instance::Claim::Unknown => {
+            tracing::warn!("could not check for another VISOR; starting anyway");
+            None
+        }
+    };
+
     let cfg = Config::load_or_default(&path);
-    tracing::info!(?cfg, "VISOR starting");
+    let autostart = visor::app::launched_by_autostart(std::env::args());
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        autostart,
+        data = %visor::app::paths::data_dir().display(),
+        ?cfg,
+        "VISOR starting"
+    );
+    if let Ok(exe) = std::env::current_exe() {
+        visor::app::autostart::RunValue::user().follow_moved_exe(&exe);
+    }
 
     // Read before `cfg` is moved onto the engine thread.
     let theme = visor::ui::theme::Theme::parse(&cfg.ui.theme);
@@ -87,7 +111,10 @@ fn main() {
     let (preview_tx, preview_rx) = mpsc::channel();
 
     let (tx, rx) = mpsc::channel();
+    let frame_events = Arc::new(tx.clone());
+    let frame_tx = Arc::downgrade(&frame_events);
     let status = Arc::new(AtomicU8::new(0));
+    let capture_status = CaptureStatus::default();
     // Only the engine owns the camera, so only it can answer "can you see me?".
     // It publishes the verdict here for the tray to display.
     let check: visor::core::engine::CheckSlot = Arc::new(std::sync::Mutex::new(None));
@@ -99,13 +126,42 @@ fn main() {
     // Send+Sync ingredients (the config, the idle source, and the display
     // channel's `Sender`) cross the boundary, and the camera and the `Engine`
     // itself are both constructed on the thread that will actually use them.
+    let progress: visor::core::engine::ProgressSlot = Arc::new(std::sync::Mutex::new(None));
+    let settling: visor::core::engine::SettlingFlag = Arc::default();
+    let display_asleep: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+    let wake_images = match visor::app::wake_images::WakeImages::spawn(visor::app::paths::data_dir())
+    {
+        Ok(images) => Some(images),
+        Err(error) => {
+            tracing::warn!(%error, "wake image storage could not start");
+            None
+        }
+    };
+    let camera_device = cfg.camera.device.clone();
     let handle = thread::spawn({
         let status = Arc::clone(&status);
+        let progress = Arc::clone(&progress);
+        let settling = Arc::clone(&settling);
+        let display_asleep = Arc::clone(&display_asleep);
         let check_engine = Arc::clone(&check);
+        let capture_status = capture_status.clone();
         move || {
-            let camera = Box::new(WinRtCamera::new(""));
+            let camera =
+                Box::new(WinRtCamera::new(&camera_device).with_capture_status(capture_status));
             let display = Box::new(ChannelDisplay { tx: level_tx });
-            let engine = Engine::new(cfg, idle, camera, display).with_preview(preview_tx);
+            // The chime gets a thread of its own: connecting a Bluetooth
+            // speaker can take seconds, and the tick loop must not wait.
+            let chime = Box::new(visor::actions::chime::ChimePlayer::spawn());
+            let mut engine = Engine::new(cfg, idle, camera, display)
+                .with_frame_events(frame_tx)
+                .with_preview(preview_tx)
+                .with_progress(progress)
+                .with_display_settling(settling)
+                .with_chime(chime);
+            match visor::actions::speaker_standby::SpeakerStandby::spawn(display_asleep) {
+                Ok(standby) => engine = engine.with_speaker_standby(standby),
+                Err(error) => tracing::warn!(%error, "speaker standby worker could not start"),
+            }
             engine.run(rx, status, check_engine)
         }
     });
@@ -122,7 +178,16 @@ fn main() {
     let pump = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if let Err(e) = visor::ui::tray::run(
             tx,
-            status,
+            visor::ui::tray::TrayStatus {
+                presence: status,
+                capture: capture_status,
+                progress,
+                display_settling: settling,
+                display_asleep,
+                wake_images,
+                log,
+                instance,
+            },
             level_rx,
             &mut resolver,
             check,
@@ -139,6 +204,7 @@ fn main() {
     // Join so the engine stops ticking before we restore. `tray::run` has
     // dropped its Sender by now, so the engine sees either the Quit it was sent
     // or a Disconnected; both end the loop.
+    drop(frame_events);
     if handle.join().is_err() {
         tracing::error!("engine thread panicked");
     }
@@ -153,6 +219,6 @@ fn main() {
     // So restore here, unconditionally, on the thread that owns the hardware --
     // even if the tray errored or the engine panicked. This is the last line of
     // defence for the one property the whole program exists to guarantee.
-    resolver.apply(DisplayLevel::Full);
+    resolver.shutdown();
     tracing::info!("VISOR stopped");
 }

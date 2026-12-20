@@ -116,6 +116,33 @@ pub const TIME_SNAPS: [f32; 16] = [
     2700.0, 3600.0,
 ];
 
+/// Round a free-dragged rail value to a step a human would have typed.
+///
+/// The rail is continuous and `Duration::from_secs_f32` is faithful, so a drag
+/// that stops between two snaps writes its float straight into the config file:
+/// `away_after = "49s 201ms 599us 121ns"` is a real line this produced. Nobody
+/// meant 599 microseconds; it is the pixel the mouse happened to be on.
+///
+/// The two steps match the axis rather than taste. Below two minutes one pixel
+/// is well under a second, so whole seconds are the finest thing worth keeping.
+/// Above it one pixel is already ~17s, so 15s steps throw away no precision the
+/// user could have expressed with the mouse in the first place.
+///
+/// Every entry in `TIME_SNAPS` is a fixed point of this function, so the magnet
+/// and the quantiser can never disagree about where a drag landed.
+pub fn quantise_seconds(secs: f32) -> f32 {
+    if secs < 120.0 {
+        secs.round()
+    } else {
+        (secs / 15.0).round() * 15.0
+    }
+}
+
+/// The step `quantise_seconds` rounds to at `secs`.
+pub fn step_at(secs: f32) -> f32 {
+    if secs < 120.0 { 1.0 } else { 15.0 }
+}
+
 /// Keep a value at least `gap` away from a neighbour, on the given side.
 ///
 /// The three ladder thresholds must stay ordered. They **hard-clamp** rather
@@ -264,6 +291,28 @@ mod tests {
         assert_eq!(clamp_above(90.0, 45.0, 5.0), 90.0);
         // And nothing can be dragged negative.
         assert_eq!(clamp_below(1.0, 3.0, 5.0), 0.0);
+    }
+
+    #[test]
+    fn a_dragged_value_quantises_to_a_step_a_human_would_type() {
+        // The rail hands back a float and `Duration::from_secs_f32` writes it
+        // to TOML verbatim, so without this one drag leaves
+        // `away_after = "49s 201ms 599us 121ns"` in a file the user reads.
+        assert_eq!(quantise_seconds(49.2016), 49.0);
+        assert_eq!(quantise_seconds(20.4), 20.0);
+        // Above two minutes, 15s steps: nobody sets a 15-minute timeout to the
+        // second, and one pixel of the log rail is ~17s out there anyway.
+        assert_eq!(quantise_seconds(937.0), 930.0);
+        assert_eq!(quantise_seconds(930.0), 930.0);
+        // Every result must be a whole number of seconds.
+        for v in [5.3f32, 49.2016, 119.7, 121.4, 933.9, 3599.6] {
+            assert_eq!(quantise_seconds(v).fract(), 0.0, "{v} left a fraction");
+        }
+        // And it must never nudge a snapped value off its stop, or the magnet
+        // and the quantiser would fight over every drag that lands on one.
+        for s in TIME_SNAPS {
+            assert_eq!(quantise_seconds(s), s, "snap {s} moved");
+        }
     }
 
     #[test]

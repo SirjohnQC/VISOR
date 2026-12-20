@@ -1,3 +1,7 @@
 /target
 **/*.rs.bk
 *.pdb
+/.idea
+/dist
+/task_list/
+/docs/superpowers/

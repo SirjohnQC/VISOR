@@ -47,10 +47,6 @@ impl Theme {
             _ => Theme::Dark,
         }
     }
-
-    pub fn is_dark(self) -> bool {
-        matches!(self, Theme::Dark | Theme::Oled)
-    }
 }
 
 /// Every colour the window draws with.
@@ -65,7 +61,6 @@ pub struct Palette {
     pub t1: Rgb,
     pub t2: Rgb,
     pub t3: Rgb,
-    pub t4: Rgb,
 
     /// Face-ratio states. These, the warning and the focus ring are the only
     /// places chroma is ever spent — see the design rule: the only saturated
@@ -76,13 +71,7 @@ pub struct Palette {
     pub no_signal: Rgb,
     pub dead: Rgb,
 
-    /// The user's line. Neutral on purpose: it is not a measurement.
-    pub threshold: Rgb,
-
     pub warn_text: Rgb,
-    pub warn_fill: Rgb,
-    pub warn_border: Rgb,
-    pub danger: Rgb,
     pub focus: Rgb,
 
     /// The video plate stays dark in every theme — video on a light ground
@@ -105,17 +94,12 @@ const DARK: Palette = Palette {
     t1: Rgb(0xE8, 0xEA, 0xED),
     t2: Rgb(0x9A, 0xA1, 0xAC),
     t3: Rgb(0x76, 0x7E, 0x89),
-    t4: Rgb(0x45, 0x4B, 0x54),
     good: Rgb(0x4A, 0xDE, 0x9E),
     marginal: Rgb(0xE8, 0xC5, 0x5A),
     below: Rgb(0xFF, 0x8A, 0x6B),
     no_signal: Rgb(0x7A, 0x82, 0x8D),
     dead: Rgb(0x3A, 0x3F, 0x47),
-    threshold: Rgb(0xE8, 0xEA, 0xED),
     warn_text: Rgb(0xFF, 0xB8, 0x4D),
-    warn_fill: Rgb(0x2A, 0x22, 0x14),
-    warn_border: Rgb(0x7A, 0x5A, 0x24),
-    danger: Rgb(0xFF, 0x5C, 0x5C),
     focus: Rgb(0x7F, 0xB4, 0xFF),
     plate: Rgb(0x0A, 0x0B, 0x0D),
     level_full: Rgb(0xC9, 0xCE, 0xD6),
@@ -131,17 +115,12 @@ const LIGHT: Palette = Palette {
     t1: Rgb(0x16, 0x18, 0x1C),
     t2: Rgb(0x5A, 0x61, 0x6B),
     t3: Rgb(0x66, 0x6D, 0x77),
-    t4: Rgb(0xA8, 0xAE, 0xB7),
     good: Rgb(0x0B, 0x7A, 0x4D),
     marginal: Rgb(0x8A, 0x63, 0x00),
     below: Rgb(0xB8, 0x43, 0x1A),
     no_signal: Rgb(0x6B, 0x72, 0x7C),
     dead: Rgb(0xB6, 0xBB, 0xC2),
-    threshold: Rgb(0x16, 0x18, 0x1C),
     warn_text: Rgb(0x8A, 0x50, 0x00),
-    warn_fill: Rgb(0xFF, 0xF3, 0xE0),
-    warn_border: Rgb(0xE0, 0xA9, 0x57),
-    danger: Rgb(0xC2, 0x2C, 0x2C),
     focus: Rgb(0x0F, 0x62, 0xD6),
     plate: Rgb(0x0A, 0x0B, 0x0D),
     level_full: Rgb(0xFF, 0xFF, 0xFF),
@@ -162,22 +141,28 @@ const OLED: Palette = Palette {
     t1: Rgb(0xF2, 0xF3, 0xF5),
     t2: Rgb(0xA6, 0xAC, 0xB6),
     t3: Rgb(0x80, 0x87, 0x91),
-    t4: Rgb(0x4C, 0x52, 0x5A),
     good: Rgb(0x4A, 0xDE, 0x9E),
     marginal: Rgb(0xE8, 0xC5, 0x5A),
     below: Rgb(0xFF, 0x8A, 0x6B),
     no_signal: Rgb(0x7A, 0x82, 0x8D),
     dead: Rgb(0x3A, 0x3F, 0x47),
-    threshold: Rgb(0xF2, 0xF3, 0xF5),
     warn_text: Rgb(0xFF, 0xB8, 0x4D),
-    warn_fill: Rgb(0x24, 0x1C, 0x0E),
-    warn_border: Rgb(0x7A, 0x5A, 0x24),
-    danger: Rgb(0xFF, 0x5C, 0x5C),
     focus: Rgb(0x7F, 0xB4, 0xFF),
     plate: Rgb(0x00, 0x00, 0x00),
     level_full: Rgb(0xC9, 0xCE, 0xD6),
     level_black: Rgb(0x00, 0x00, 0x00),
 };
+
+impl Palette {
+    /// The colours for anything drawn on the video plate. The plate is dark
+    /// in every theme, so a light theme's dark text would all but vanish on
+    /// it; there the dark theme's text and button colours stand in.
+    pub fn on_plate(&self) -> Palette {
+        let (r, g, b) = self.bg.to_f32();
+        let light = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5;
+        if light { DARK } else { *self }
+    }
+}
 
 pub fn palette(theme: Theme) -> Palette {
     match theme {
@@ -206,6 +191,20 @@ pub fn dim_fill(p: &Palette, percent: u8) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_on_the_plate_is_light_in_every_theme() {
+        for theme in [Theme::Light, Theme::Dark, Theme::Oled] {
+            let on = palette(theme).on_plate();
+            let (r, g, b) = on.t1.to_f32();
+            let (pr, pg, pb) = palette(theme).plate.to_f32();
+            let lum = |r: f32, g: f32, b: f32| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            assert!(
+                lum(r, g, b) - lum(pr, pg, pb) > 0.6,
+                "{theme:?}: plate text must stand out from the dark plate"
+            );
+        }
+    }
 
     #[test]
     fn the_oled_ground_is_actually_off_not_merely_dark() {

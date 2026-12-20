@@ -1,16 +1,21 @@
 use crate::actions::DisplayControl;
 use crate::actions::monitors::{self};
 use crate::core::types::DisplayLevel;
+use crate::sense::idle::raw_input;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetWindowLongPtrW, HWND_MESSAGE,
-    IDC_ARROW, LWA_ALPHA, LoadCursorW, PBT_APMRESUMEAUTOMATIC, RegisterClassW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SetCursor, SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_DISPLAYCHANGE, WM_POWERBROADCAST, WM_SETCURSOR, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetCursorPos,
+    GetWindow, GetWindowLongPtrW, HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW, IsWindowVisible,
+    LWA_ALPHA, LoadCursorW, PBT_APMRESUMEAUTOMATIC, RegisterClassW, SW_HIDE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DISPLAYCHANGE,
+    WM_INPUT, WM_POWERBROADCAST, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WindowFromPoint,
 };
 #[cfg(test)]
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -102,7 +107,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // null cursor is the only way to stop Windows drawing a pointer on top
         // of a black screen; the cursor is composited above every window, so
         // painting cannot hide it.
-        WM_SETCURSOR => {
+        WM_SETCURSOR
+            if unsafe { IsWindowVisible(hwnd).as_bool() }
+                && unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) }
+                    & WS_EX_TRANSPARENT.0 as isize
+                    == 0 =>
+        {
             // SAFETY: setting the cursor to null is always valid; the call
             // takes no pointers and returns the previous cursor, which we
             // deliberately discard -- `restore_cursor` puts back a real one.
@@ -114,8 +124,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_DISPLAYCHANGE => {
             DISPLAY_CHANGED.store(true, Ordering::Release);
         }
+        WM_INPUT => raw_input::note_event(lparam),
         WM_POWERBROADCAST if wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
             RESUMED.store(true, Ordering::Release);
+        }
+        WM_POWERBROADCAST
+            if wparam.0 as u32
+                == windows::Win32::UI::WindowsAndMessaging::PBT_POWERSETTINGCHANGE =>
+        {
+            // SAFETY: for PBT_POWERSETTINGCHANGE, Windows passes a
+            // POWERBROADCAST_SETTING pointer valid for this message.
+            unsafe { super::power::on_power_setting(lparam) };
         }
         _ => {}
     }
@@ -137,11 +156,8 @@ fn register_class_once() {
     static REGISTERED: OnceLock<()> = OnceLock::new();
     REGISTERED.get_or_init(|| {
         let name = wide(CLASS_NAME);
-        // SAFETY: `CreateSolidBrush` with a valid COLORREF cannot fail in
-        // practice; if it somehow returned a null brush the class would just
-        // paint with no background brush, which is not correctness-critical
-        // here — `SetLayeredWindowAttributes` is what actually darkens the
-        // screen.
+        // SAFETY: CreateSolidBrush takes a packed RGB color by value. The
+        // class keeps this black brush for as long as it is registered.
         let brush = unsafe { CreateSolidBrush(COLORREF(0)) };
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
@@ -234,9 +250,15 @@ pub(crate) fn create_broadcast_window() -> Option<OverlayWindow> {
         )
     };
     match hwnd {
-        Ok(h) => Some(OverlayWindow {
-            handle: h.0 as isize,
-        }),
+        Ok(h) => {
+            // The display-state notifications that confirm a wake arrive here
+            // too, as WM_POWERBROADCAST.
+            super::power::register(h);
+            raw_input::register(h);
+            Some(OverlayWindow {
+                handle: h.0 as isize,
+            })
+        }
         Err(e) => {
             tracing::error!(
                 error = %e,
@@ -248,7 +270,7 @@ pub(crate) fn create_broadcast_window() -> Option<OverlayWindow> {
     }
 }
 
-/// One layered overlay window. Kept as `isize` rather than `HWND` so
+/// One overlay window. Kept as `isize` rather than `HWND` so
 /// `OverlayControl` stays `Send` (it is only ever driven from the thread that
 /// created it, per the contract on `OverlayControl` itself).
 ///
@@ -265,54 +287,55 @@ impl OverlayWindow {
         HWND(self.handle as *mut core::ffi::c_void)
     }
 
-    /// Add or clear `WS_EX_TRANSPARENT` on the live window. Toggled rather
-    /// than fixed at creation because the overlay needs opposite behaviour at
-    /// its two opacities -- see `click_through_at`.
-    fn set_click_through(&self, on: bool) {
-        // SAFETY: `self.hwnd()` is a live window owned by this
-        // `OverlayWindow`; `GWL_EXSTYLE` reads and writes the extended style
-        // word, and the value written is the one just read with a single
-        // documented bit flipped.
+    fn set_alpha(&self, alpha: u8) {
+        if alpha == 0 {
+            // SAFETY: the HWND remains live until this OverlayWindow is dropped.
+            let _ = unsafe { ShowWindow(self.hwnd(), SW_HIDE) };
+            return;
+        }
+        let hwnd = self.hwnd();
+        let dimming = click_through_at(alpha);
+        // SAFETY: hwnd is our live popup on this thread. Only its layered and
+        // transparent style bits change, and the class paints its background black.
         unsafe {
-            let current = GetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE);
-            let bit = WS_EX_TRANSPARENT.0 as isize;
-            let next = if on { current | bit } else { current & !bit };
+            let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let dim_styles = (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize;
+            let next = if dimming {
+                current | dim_styles
+            } else {
+                current & !dim_styles
+            };
+            let mut flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
             if next != current {
-                SetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE, next);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+                flags |= SWP_FRAMECHANGED;
+            }
+            if dimming
+                && let Err(e) = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA)
+            {
+                tracing::warn!(error = %e, "SetLayeredWindowAttributes failed on an overlay window");
+            }
+            if let Err(e) = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags) {
+                tracing::warn!(error = %e, "could not show the overlay above desktop windows");
+            }
+            if !dimming {
+                let _ = RedrawWindow(hwnd, None, None, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
             }
         }
     }
 
-    fn set_alpha(&self, alpha: u8) {
-        if alpha == 0 {
-            // Hide rather than destroy — instant restore is the entire
-            // reason `Away` uses the overlay rather than DPMS.
-            self.set_click_through(true);
-            restore_cursor();
-            // SAFETY: `self.hwnd()` was created by `create_window` and has
-            // not been destroyed while this `OverlayWindow` is alive.
-            unsafe {
-                let _ = ShowWindow(self.hwnd(), SW_HIDE);
-            }
-            return;
-        }
-        let click_through = click_through_at(alpha);
-        self.set_click_through(click_through);
-        // SAFETY: `self.hwnd()` is a live window created with
-        // `WS_EX_LAYERED`, so `SetLayeredWindowAttributes` is valid to call
-        // on it.
+    fn raise(&self) {
+        // SAFETY: our live window is reordered without moving it or activating it.
         unsafe {
-            if let Err(e) = SetLayeredWindowAttributes(self.hwnd(), COLORREF(0), alpha, LWA_ALPHA) {
-                tracing::warn!(error = %e, "SetLayeredWindowAttributes failed on an overlay window");
-            }
-            let _ = ShowWindow(self.hwnd(), SW_SHOWNOACTIVATE);
-            if !click_through {
-                // `WM_SETCURSOR` only arrives when the pointer moves. The
-                // screen goes black under a stationary pointer far more often
-                // than not, so hide it here too rather than waiting for a
-                // movement that also happens to be the thing that ends `Away`.
-                let _ = SetCursor(None);
-            }
+            let _ = SetWindowPos(
+                self.hwnd(),
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            );
         }
     }
 }
@@ -327,15 +350,17 @@ impl Drop for OverlayWindow {
     }
 }
 
-/// Layered black overlays, one per target monitor.
+/// Black overlays, one per target monitor.
 ///
 /// **Must be constructed and driven from the thread that owns the message
 /// pump.** These are top-level windows; on a thread that never pumps, any
 /// system-wide `SendMessage` broadcast (`WM_SETTINGCHANGE`, `WM_DISPLAYCHANGE`)
 /// blocks until timeout — stalling the sender, not just VISOR. Task 11 routes
-/// creation to the pump thread; until then `main` keeps using `SpyDisplay`.
+/// creation to the pump thread.
 pub struct OverlayControl {
     windows: Vec<OverlayWindow>,
+    black: bool,
+    hid_cursor: bool,
 }
 
 impl OverlayControl {
@@ -362,7 +387,56 @@ impl OverlayControl {
                 }
             }
         }
-        Self { windows }
+        Self {
+            windows,
+            black: false,
+            hid_cursor: false,
+        }
+    }
+
+    pub(super) fn refresh_black(&mut self) {
+        // The taskbar and other topmost windows can be raised after the blackout starts.
+        // Keep the monitor covers together at the front without taking keyboard focus.
+        if self.black
+            && self.windows.iter().any(|window| {
+                // SAFETY: GetWindow reads the z-order neighbour of our live HWND.
+                unsafe { GetWindow(window.hwnd(), GW_HWNDPREV) }
+                    .is_ok_and(|above| !self.windows.iter().any(|cover| cover.hwnd() == above))
+            })
+        {
+            for window in &self.windows {
+                window.raise();
+            }
+        }
+        self.refresh_cursor();
+    }
+
+    fn refresh_cursor(&mut self) {
+        let over_black = self.black && {
+            let mut point = POINT::default();
+            // SAFETY: GetCursorPos writes into a local POINT. WindowFromPoint reads it by value.
+            if unsafe { GetCursorPos(&mut point) }.is_ok() {
+                let hovered = unsafe { WindowFromPoint(point) };
+                self.windows.iter().any(|window| window.hwnd() == hovered)
+            } else {
+                false
+            }
+        };
+        if over_black {
+            // Also covers a stationary cursor and applications that reapply their cursor.
+            unsafe { SetCursor(None) };
+        } else if self.hid_cursor {
+            restore_cursor();
+        }
+        self.hid_cursor = over_black;
+    }
+}
+
+impl Drop for OverlayControl {
+    fn drop(&mut self) {
+        self.windows.clear();
+        self.black = false;
+        self.refresh_cursor();
     }
 }
 
@@ -378,6 +452,8 @@ impl DisplayControl for OverlayControl {
         for w in &self.windows {
             w.set_alpha(alpha);
         }
+        self.black = !click_through_at(alpha);
+        self.refresh_cursor();
     }
 }
 
@@ -486,7 +562,8 @@ mod tests {
         };
         // SAFETY: `ci` is a local, fully initialized CURSORINFO with its
         // `cbSize` set as the API requires; the call only writes into it.
-        unsafe { GetCursorInfo(&mut ci).is_ok() && ci.flags == CURSOR_SHOWING }
+        unsafe { GetCursorInfo(&mut ci) }.expect("read the desktop cursor");
+        ci.flags == CURSOR_SHOWING
     }
 
     #[test]
@@ -502,6 +579,94 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual: briefly covers the real desktop and checks window stacking"]
+    fn blackout_covers_the_taskbar_and_a_window_raised_above_it() {
+        use windows::Win32::Graphics::Gdi::{
+            CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetPixel,
+            PatBlt, ReleaseDC, SelectObject, WHITENESS,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, GetLayeredWindowAttributes, GetWindowRect, SendMessageW, WM_ERASEBKGND,
+        };
+        use windows::core::w;
+
+        let mut overlay = OverlayControl::new();
+        let hit = |point| unsafe { WindowFromPoint(point) };
+        let mut rect = RECT::default();
+        let taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.expect("find the taskbar");
+        unsafe { GetWindowRect(taskbar, &mut rect) }.expect("read the taskbar rectangle");
+        let taskbar_point = POINT {
+            x: (rect.left + rect.right) / 2,
+            y: (rect.top + rect.bottom) / 2,
+        };
+        let cover = overlay.windows[0].hwnd();
+        unsafe { GetWindowRect(cover, &mut rect) }.expect("read the overlay rectangle");
+        let center = POINT {
+            x: (rect.left + rect.right) / 2,
+            y: (rect.top + rect.bottom) / 2,
+        };
+
+        let foreground = OverlayWindow {
+            handle: create_window(RECT {
+                left: center.x - 20,
+                top: center.y - 20,
+                right: center.x + 20,
+                bottom: center.y + 20,
+            })
+            .expect("create a competing topmost window"),
+        };
+        foreground.set_alpha(255);
+        assert_eq!(hit(center), foreground.hwnd());
+
+        overlay.apply(DisplayLevel::Black);
+        assert_eq!(hit(center), cover, "cover existing topmost windows");
+        assert!(
+            overlay
+                .windows
+                .iter()
+                .any(|window| window.hwnd() == hit(taskbar_point)),
+            "cover the taskbar"
+        );
+        let styles = unsafe { GetWindowLongPtrW(cover, GWL_EXSTYLE) };
+        assert_eq!(styles & (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize, 0);
+        // Exercise the background paint in a memory DC so it can be checked
+        // even while the physical monitor is in standby.
+        let painted = unsafe {
+            let screen = GetDC(None);
+            let dc = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, 1, 1);
+            let previous = SelectObject(dc, bitmap);
+            let _ = PatBlt(dc, 0, 0, 1, 1, WHITENESS);
+            SendMessageW(cover, WM_ERASEBKGND, WPARAM(dc.0 as usize), LPARAM(0));
+            let pixel = GetPixel(dc, 0, 0);
+            SelectObject(dc, previous);
+            let _ = DeleteObject(bitmap);
+            let _ = DeleteDC(dc);
+            ReleaseDC(None, screen);
+            pixel
+        };
+        assert_eq!(painted, COLORREF(0), "paint an opaque black background");
+
+        foreground.raise();
+        assert_eq!(hit(center), foreground.hwnd());
+        overlay.refresh_black();
+        assert_eq!(hit(center), cover, "reclaim the top of the desktop");
+
+        overlay.apply(DisplayLevel::Dim(50));
+        let mut alpha = 0;
+        unsafe { GetLayeredWindowAttributes(cover, None, Some(&mut alpha), None) }
+            .expect("read the dimming window's alpha");
+        assert_eq!(alpha, alpha_for(DisplayLevel::Dim(50)));
+        assert_eq!(
+            hit(center),
+            foreground.hwnd(),
+            "dimming remains click-through"
+        );
+        overlay.apply(DisplayLevel::Full);
+        assert!(!unsafe { IsWindowVisible(cover) }.as_bool());
+    }
+
+    #[test]
     #[ignore = "manual: blacks the screen for a second and inspects the real cursor"]
     fn an_opaque_overlay_hides_the_mouse_cursor() {
         // The cursor is composited by the system above every window, topmost
@@ -514,8 +679,10 @@ mod tests {
         pump_for(std::time::Duration::from_millis(600));
         let hidden_while_black = !cursor_is_showing();
 
-        // Restore BEFORE asserting: a failed assertion must not leave the
-        // screen black with an invisible pointer.
+        o.apply(DisplayLevel::Dim(20));
+        pump_for(std::time::Duration::from_millis(100));
+        let shown_while_dim = cursor_is_showing();
+
         o.apply(DisplayLevel::Full);
         pump_for(std::time::Duration::from_millis(400));
         let shown_after = cursor_is_showing();
@@ -524,6 +691,7 @@ mod tests {
             hidden_while_black,
             "the cursor must not be drawn over a fully black overlay"
         );
+        assert!(shown_while_dim, "the cursor must return on a dim overlay");
         assert!(
             shown_after,
             "the cursor must come back the moment the overlay is dropped"

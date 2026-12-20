@@ -76,9 +76,9 @@ impl Envelope {
         self.expire(now);
     }
 
-    /// Drop anything older than the window. Called on push, and separately by
-    /// the window on a tick so a stalled camera does not leave a stale
-    /// envelope propping up a "confirmed" verdict.
+    /// Drop anything older than the window. Called on push, and by the window
+    /// when a frame carries no reading, so a stalled camera does not leave a
+    /// stale envelope propping up a "confirmed" verdict.
     pub fn expire(&mut self, now: Instant) {
         while let Some(&(t, _)) = self.samples.front() {
             if now.duration_since(t) > ENVELOPE_WINDOW {

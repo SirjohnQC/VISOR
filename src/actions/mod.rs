@@ -1,3 +1,4 @@
+use crate::app::wake_images::WakeFrame;
 use crate::config::DisplayConfig;
 use crate::core::types::DisplayLevel;
 use std::sync::mpsc::Sender;
@@ -5,9 +6,39 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState};
 
 pub mod broadcast;
+pub mod chime;
 pub mod ddc;
 pub mod monitors;
 pub mod overlay;
+pub mod power;
+mod rescan;
+mod restore_retry;
+pub mod speaker_standby;
+pub mod standby;
+mod wake_probe;
+
+/// How long after VISOR powers the panel down or wakes it that a display
+/// change is taken to be VISOR's own doing. The test monitor reported one 2 s
+/// after a power-off; reacting to it as a new monitor reset VISOR and lost
+/// track of the panel being off.
+const POWER_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Whether the panel is in, or on its way out of, Windows standby.
+fn standby_wake_needed(powered_off: Option<PoweredOff>, wake_in_progress: bool) -> bool {
+    powered_off == Some(PoweredOff::Standby) || wake_in_progress
+}
+
+/// How VISOR powered the panel down, which decides how it brings it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoweredOff {
+    /// DDC/CI power mode 4. Only with `strategy = "ddc"`: the LED test
+    /// monitor stopped answering DDC entirely after it and needed its power
+    /// button.
+    Ddc,
+    /// Windows display standby (`SC_MONITORPOWER`), woken by input. What
+    /// Windows' own screen-off timeout uses, and what every monitor wakes from.
+    Standby,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mechanism {
@@ -67,15 +98,16 @@ pub fn broadcast_allowed(strategy: &str, monitor_count: usize) -> bool {
 
 /// How many times `Resolver::restore` may retry a brightness write.
 ///
-/// The retry exists because a panel that has just woken often rejects VCP
-/// writes for a moment. But `restore_brightness` returns `false` *immediately*
-/// and forever when the monitor never answered `GetVCPFeature(0x10)` at open
-/// time -- there is simply nothing saved to write back. Retrying that sleeps
-/// 50+100+200+400ms for nothing, on the message-pump thread, on every restore.
-/// And it is not a rare case: an unreadable brightness is exactly what Windows
-/// HDR produces, which is the configuration this machine runs.
-fn restore_attempts(has_saved: bool) -> usize {
-    if has_saved { 5 } else { 0 }
+/// A panel may reject VCP writes temporarily. Retry only if VISOR may have
+/// changed its saved brightness.
+fn restore_attempts(restore_pending: bool) -> usize {
+    if restore_pending { 5 } else { 0 }
+}
+
+/// Whether a dim or restore may talk DDC to the panel now. Not while VISOR is
+/// powering it down or up, and not while Windows has it off.
+fn ddc_brightness_allowed(in_power_change: bool, panel_off: bool) -> bool {
+    !in_power_change && !panel_off
 }
 
 /// What `Engine` holds instead of the real display stack.
@@ -85,14 +117,33 @@ fn restore_attempts(has_saved: bool) -> usize {
 /// is not `Send`, so `DdcMonitor` cannot cross threads at all. This forwards
 /// levels to the main thread, which owns the `Resolver` and does the real work.
 pub struct ChannelDisplay {
-    pub tx: Sender<DisplayLevel>,
+    pub tx: Sender<DisplayRequest>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum DisplayRequest {
+    Level(DisplayLevel),
+    InputWake,
+    CameraWake(Option<WakeFrame>),
 }
 
 impl DisplayControl for ChannelDisplay {
     fn apply(&mut self, level: DisplayLevel) {
         // A closed receiver means the pump is gone and the process is exiting.
         // Spec §8: a display failure must never propagate into a state change.
-        let _ = self.tx.send(level);
+        let _ = self.tx.send(DisplayRequest::Level(level));
+    }
+
+    fn windows_off(&self) -> Option<u32> {
+        power::display_report().filter(|r| !r.on).map(|r| r.seq)
+    }
+
+    fn camera_wake(&mut self, frame: Option<WakeFrame>) {
+        let _ = self.tx.send(DisplayRequest::CameraWake(frame));
+    }
+
+    fn input_wake(&mut self) {
+        let _ = self.tx.send(DisplayRequest::InputWake);
     }
 }
 
@@ -111,12 +162,27 @@ pub struct Resolver {
     /// Counting targets instead would let someone who pinned VISOR to one
     /// screen of two get both of them blanked.
     attached: usize,
-    /// Whether the panel is currently powered down, so restore knows to wake it.
-    powered_off: bool,
+    /// Whether, and how, the panel is currently powered down.
+    powered_off: Option<PoweredOff>,
+    /// A DDC wake sent but not yet confirmed, retried by `tick`.
+    ddc_waking: Option<power::WakeWatch>,
+    /// The panel's latest trip into Windows standby and back. See `standby`.
+    standby: Option<standby::StandbyWake>,
+    /// When VISOR last powered the panel down or woke it.
+    power_changed_at: Option<std::time::Instant>,
+    last_brightness_io: Option<std::time::Instant>,
+    pending_brightness: rescan::PendingBrightness,
+    /// A display change arrived mid power change; rescan once it settles.
+    rescan_deferred: bool,
+    /// When a brightness restore first failed to confirm, and when it was
+    /// last re-attempted. `None`: nothing outstanding. See `restore_retry`.
+    restore_failed_at: Option<std::time::Instant>,
+    last_retry: Option<std::time::Instant>,
 }
 
 struct Target {
     description: String,
+    id: Option<String>,
     ddc: Option<ddc::DdcMonitor>,
     cap: DdcCapability,
 }
@@ -129,7 +195,15 @@ impl Resolver {
             strategy: cfg.strategy.clone(),
             configured: cfg.targets.clone(),
             attached: 0,
-            powered_off: false,
+            powered_off: None,
+            ddc_waking: None,
+            standby: None,
+            power_changed_at: None,
+            last_brightness_io: None,
+            pending_brightness: rescan::PendingBrightness::default(),
+            rescan_deferred: false,
+            restore_failed_at: None,
+            last_retry: None,
         };
         r.rescan();
         // Start from a known-lit panel. A previous VISOR killed outright --
@@ -140,64 +214,126 @@ impl Resolver {
         // This process cannot tell whether that happened, so it assumes it
         // might have. `SetVCPFeature(0xD6, 1)` on a panel that is already on is
         // a no-op, which makes assuming the worse case free.
-        r.powered_off = true;
-        r.restore();
+        r.power_on_ddc();
         r
     }
 
-    /// Re-enumerate monitors and rebuild the DDC handles. Task 13 calls this
-    /// on `WM_DISPLAYCHANGE`.
-    ///
-    /// Restores first, and that ordering is load-bearing. `DdcMonitor::open`
-    /// reads the panel's current brightness and keeps it as the restore point,
-    /// so re-opening while VISOR still has the panel sitting at a dim level
-    /// would capture *the dim* as the user's brightness. Every later restore
-    /// would then land there, and the next dim would take 20% of that -- a
-    /// display change every so often would walk the panel down 100 -> 20 -> 4
-    /// -> 1 with no way back short of the monitor's own OSD. Putting the panel
-    /// back to the saved value before discarding the handles that know it is
-    /// what keeps the readback honest.
-    pub fn rescan(&mut self) {
-        self.restore();
+    /// Power every target on over DDC, and Windows' display on too when that
+    /// is allowed. Fire and forget: used at startup and to undo a DDC
+    /// power-off, whose wake `tick` then confirms.
+    fn power_on_ddc(&mut self) {
+        for t in &mut self.targets {
+            if let Some(d) = t.ddc.as_mut() {
+                let _ = d.set_power(true);
+            }
+        }
+        if broadcast_allowed(&self.strategy, self.monitor_count()) {
+            broadcast::set_power(true);
+        }
+    }
 
-        let all = monitors::enumerate();
-        self.attached = all.len();
-        let chosen = monitors::select(all, &self.configured);
-        self.targets = chosen
-            .into_iter()
-            .map(|m| {
-                let ddc = ddc::DdcMonitor::open(m.handle);
-                // Assume capable until proven otherwise; the readback in
-                // `set_brightness` is what actually decides, per operation.
-                let cap = DdcCapability {
-                    brightness_confirmed: ddc
-                        .as_ref()
-                        .map(|d| d.saved_brightness().is_some())
-                        .unwrap_or(false),
-                    power: ddc.is_some(),
-                };
-                Target {
-                    description: m.description,
-                    ddc,
-                    cap,
+    /// Whether VISOR is in the middle of powering the panel down or up. A
+    /// display change now is most likely VISOR's own, and must neither rescan
+    /// (DDC traffic around a power change hung the test monitor) nor reset
+    /// the engine (which forgets the panel is off).
+    pub fn in_power_change(&self, now: std::time::Instant) -> bool {
+        self.powered_off.is_some()
+            || self.ddc_waking.is_some()
+            || self.standby.as_ref().is_some_and(|s| s.in_progress())
+            || self
+                .power_changed_at
+                .is_some_and(|t| now.saturating_duration_since(t) < POWER_SETTLE)
+    }
+
+    /// Rescan once the current power change has settled.
+    pub fn defer_rescan(&mut self) {
+        self.rescan_deferred = true;
+    }
+
+    /// Keep a wake going until it is confirmed, and run a deferred rescan
+    /// once everything has settled. Called every pump turn.
+    pub fn tick(&mut self, now: std::time::Instant) {
+        self.overlay.refresh_black();
+        self.retry_restore(now);
+        let mut restore_ddc = false;
+        let mut return_to_standby = false;
+        if let Some(s) = self.standby.as_mut() {
+            let report = power::display_report();
+            match s.step(now, report) {
+                standby::StandbyStep::Wait => {}
+                standby::StandbyStep::Send => {
+                    if s.is_resending() {
+                        wake_probe::log_blockers();
+                        broadcast::wake_harder();
+                    } else {
+                        broadcast::wake();
+                    }
                 }
-            })
-            .collect();
-        self.overlay = overlay::OverlayControl::for_targets(&self.configured);
-        for t in &self.targets {
+                standby::StandbyStep::Sleep => return_to_standby = true,
+                standby::StandbyStep::Settled => {
+                    self.power_changed_at = Some(now);
+                    restore_ddc = s.is_external() && report.is_some_and(|r| r.on);
+                }
+                standby::StandbyStep::Over => self.standby = None,
+            }
+        }
+        if return_to_standby
+            && self.powered_off == Some(PoweredOff::Standby)
+            && broadcast_allowed(&self.strategy, self.monitor_count())
+            && self.strategy != "overlay"
+            && self.brightness_ready_for_standby(now)
+        {
+            let before = power::display_report();
+            broadcast::set_power(false);
+            self.standby = Some(standby::StandbyWake::new(now, before));
+            self.power_changed_at = Some(now);
             tracing::info!(
-                monitor = %t.description,
-                ddc = t.ddc.is_some(),
-                brightness = t.cap.brightness_confirmed,
-                "display target"
+                "returned an unattended display to Windows standby after an unexpected wake"
             );
         }
-        tracing::info!(
-            targets = self.targets.len(),
-            attached = self.attached,
-            broadcast_ok = broadcast_allowed(&self.strategy, self.attached),
-            "display targets rescanned"
-        );
+        if restore_ddc && self.powered_off == Some(PoweredOff::Ddc) {
+            self.restore();
+        }
+        if let Some(mut watch) = self.ddc_waking.take() {
+            // A DDC power-off leaves Windows' display state alone, so ask the
+            // panel. Power mode 1 is on.
+            let confirmed = Some(
+                self.targets
+                    .iter()
+                    .any(|t| t.ddc.as_ref().and_then(|d| d.power_state()) == Some(1)),
+            );
+            match watch.step(now, confirmed) {
+                power::WakeStep::Done => {
+                    tracing::info!(
+                        after_ms = watch.elapsed(now).as_millis() as u64,
+                        "display confirmed on"
+                    );
+                    self.power_changed_at = Some(now);
+                }
+                power::WakeStep::Resend => {
+                    tracing::info!("DDC display not confirmed on yet; waking again");
+                    self.power_on_ddc();
+                    self.ddc_waking = Some(watch);
+                }
+                power::WakeStep::Wait => self.ddc_waking = Some(watch),
+                power::WakeStep::GaveUp => {
+                    tracing::warn!("DDC display never confirmed on; stopped trying");
+                    self.power_changed_at = Some(now);
+                }
+            }
+        }
+        if self.rescan_deferred && !self.in_power_change(now) {
+            self.rescan_deferred = false;
+            tracing::info!("power change settled; running the deferred display rescan");
+            self.rescan();
+        }
+    }
+
+    /// Settings changed in the window take effect before the next rescan.
+    pub fn reconfigure(&mut self, cfg: &DisplayConfig) {
+        self.strategy = cfg.strategy.clone();
+        self.configured = cfg.targets.clone();
+        self.rescan();
     }
 
     /// Attached monitors, deliberately not `self.targets.len()` -- see the
@@ -222,34 +358,66 @@ impl Resolver {
         })
     }
 
+    /// Leave the display lit for good. `apply(Full)` only queues the wake for a
+    /// panel in Windows standby and `tick` sends it after a dwell, but `tick`
+    /// never runs again at exit, so the wake goes out here without the dwell.
+    pub fn shutdown(&mut self) {
+        let standby_pending = standby_wake_needed(
+            self.powered_off,
+            self.standby.as_ref().is_some_and(|s| s.in_progress()),
+        );
+        self.apply(DisplayLevel::Full);
+        if standby_pending {
+            broadcast::set_power(true);
+            broadcast::wake();
+        }
+    }
+
     /// Spec §6.2 — restore in a fixed order rather than by picking a mechanism.
     fn restore(&mut self) {
+        self.restore_display(false);
+    }
+
+    fn restore_display(&mut self, for_camera: bool) {
         // 1. Drop the overlay first; it is the fastest thing to undo.
         self.overlay.apply(DisplayLevel::Full);
 
-        // 2. Power the panel back on if we powered it down.
-        if self.powered_off {
-            for t in &mut self.targets {
-                if let Some(d) = t.ddc.as_mut() {
-                    let _ = d.set_power(true);
-                }
+        // 2. Power the panel back on if we powered it down. `tick` confirms
+        //    the wake and resends it until it holds.
+        match self.powered_off.take() {
+            Some(PoweredOff::Standby) => {
+                // No DDC on the way back: brightness was restored before the
+                // panel went down, and DDC traffic around standby is what hung
+                // the test monitor. `tick` sends the wake once the panel
+                // has finished going down.
+                let now = std::time::Instant::now();
+                self.standby
+                    .get_or_insert_with(|| standby::StandbyWake::new(now, power::display_report()))
+                    .request_wake(now, for_camera);
+                self.power_changed_at = Some(now);
+                return;
             }
-            if broadcast_allowed(&self.strategy, self.monitor_count()) {
-                broadcast::set_power(true);
+            Some(PoweredOff::Ddc) => {
+                self.power_on_ddc();
+                let now = std::time::Instant::now();
+                self.ddc_waking = Some(power::WakeWatch::new(now));
+                self.power_changed_at = Some(now);
             }
-            self.powered_off = false;
+            None => {}
         }
+        let confirmed = self.restore_brightness();
+        self.note_restore(confirmed, std::time::Instant::now());
+    }
 
-        // 3. Restore brightness, retried with backoff: a panel that has just
-        //    woken often rejects VCP writes for a moment.
+    /// 3. Restore brightness, retried with backoff: a panel that has just
+    ///    woken often rejects VCP writes for a moment.
+    ///    The return value covers the monitors with a pending restore.
+    fn restore_brightness(&mut self) -> bool {
+        let mut confirmed = true;
         for t in &mut self.targets {
             let Some(d) = t.ddc.as_mut() else { continue };
-            let attempts = restore_attempts(d.saved_brightness().is_some());
+            let attempts = restore_attempts(d.brightness_restore_pending());
             if attempts == 0 {
-                tracing::debug!(
-                    monitor = %t.description,
-                    "no saved brightness to restore; nothing to retry"
-                );
                 continue;
             }
             let mut delay = std::time::Duration::from_millis(50);
@@ -262,14 +430,100 @@ impl Resolver {
                 std::thread::sleep(delay);
                 delay *= 2;
             }
+            self.last_brightness_io = Some(std::time::Instant::now());
             if !restored {
                 tracing::warn!(monitor = %t.description, "brightness restore never confirmed");
+                confirmed = false;
             }
         }
+        confirmed
+    }
+
+    fn brightness_restore_pending(&self) -> bool {
+        self.targets.iter().any(|target| {
+            target
+                .ddc
+                .as_ref()
+                .is_some_and(ddc::DdcMonitor::brightness_restore_pending)
+        })
+    }
+
+    fn brightness_ready_for_standby(&self, now: std::time::Instant) -> bool {
+        let pending = self.pending_brightness.blocks_standby() || self.brightness_restore_pending();
+        standby::brightness_ready(now, self.last_brightness_io, pending)
     }
 }
 
 impl Resolver {
+    /// Return whether this sighting requested a wake from physical standby.
+    pub fn camera_wake(&mut self) -> bool {
+        let off = power::display_report().filter(|r| !r.on);
+        if let Some(report) = off
+            && self.powered_off != Some(PoweredOff::Standby)
+        {
+            if self.standby.as_ref().is_some_and(|w| w.in_progress()) {
+                return false;
+            }
+            self.overlay.apply(DisplayLevel::Full);
+            let now = std::time::Instant::now();
+            self.standby = Some(standby::StandbyWake::from_windows_off(now, report));
+            self.power_changed_at = Some(now);
+            if self.brightness_restore_pending() {
+                self.note_restore(false, now);
+            }
+            tracing::info!("camera wake from Windows-initiated display sleep");
+            return true;
+        }
+        let asleep = off.is_some() || self.powered_off == Some(PoweredOff::Ddc);
+        self.restore_display(true);
+        asleep
+    }
+
+    pub fn display_asleep(&self) -> bool {
+        match self.powered_off {
+            Some(PoweredOff::Standby) => power::display_report().is_some_and(|report| !report.on),
+            Some(PoweredOff::Ddc) => true,
+            None => false,
+        }
+    }
+
+    /// `Off` for every strategy but `ddc`: Windows display standby, or the
+    /// black overlay when that is not allowed or wanted.
+    ///
+    /// The overlay goes black first and stays under the standby, so a panel
+    /// that wakes on its own shows black rather than the desktop.
+    fn power_down_standby(&mut self) {
+        self.overlay.apply(DisplayLevel::Off);
+        if self.strategy == "overlay" || !broadcast_allowed(&self.strategy, self.monitor_count()) {
+            // Several monitors: standby would blank all of them.
+            return;
+        }
+        if self.powered_off.is_some() {
+            return;
+        }
+        // A wake still held for the dwell was never sent, so the panel never
+        // left standby. It only has to stay there, and must get no DDC.
+        if self.standby.as_mut().is_some_and(|s| s.cancel_queued()) {
+            self.powered_off = Some(PoweredOff::Standby);
+            tracing::info!("display stays in Windows standby; held wake dropped");
+            return;
+        }
+        if !self.brightness_ready_for_standby(std::time::Instant::now()) {
+            tracing::warn!("brightness is unsettled; using the black overlay instead of standby");
+            return;
+        }
+        // The broadcast can deliver the Windows off notification synchronously.
+        // Keep the preceding report as the baseline so that off still counts.
+        let before = power::display_report();
+        let now = std::time::Instant::now();
+        broadcast::set_power(false);
+        self.powered_off = Some(PoweredOff::Standby);
+        self.ddc_waking = None;
+        self.standby = Some(standby::StandbyWake::new(now, before));
+        self.power_changed_at = Some(now);
+        tracing::info!("display in Windows standby");
+    }
+
     /// Inherent rather than `impl DisplayControl`: that trait requires `Send`,
     /// and `Resolver` holds `PHYSICAL_MONITOR` handles that are not. The type
     /// system therefore enforces ruling F8 for us — a `Resolver` cannot be
@@ -279,11 +533,39 @@ impl Resolver {
             self.restore();
             return;
         }
+        if level == DisplayLevel::Off && self.strategy != "ddc" {
+            self.power_down_standby();
+            return;
+        }
+        // DDC to a panel in standby is what hung the test monitor, and a write
+        // it refuses would also mark DDC brightness as broken. Windows turns
+        // the display off by itself too, and a wake can fail and leave it off.
+        let ddc_ok = ddc_brightness_allowed(
+            self.in_power_change(std::time::Instant::now()),
+            power::display_report().is_some_and(|report| !report.on),
+        );
+        if level == DisplayLevel::Black {
+            self.overlay.apply(level);
+            // Restore under the Away overlay so DDC can settle before Deep.
+            if ddc_ok {
+                let confirmed = self.restore_brightness();
+                self.note_restore(confirmed, std::time::Instant::now());
+            }
+            return;
+        }
+        if matches!(level, DisplayLevel::Dim(_)) && !ddc_ok {
+            self.overlay.apply(level);
+            return;
+        }
 
         let mut needs_overlay = false;
         let count = self.monitor_count();
         let strategy = self.strategy.clone();
+        let can_broadcast = broadcast_allowed(&strategy, count)
+            && (level != DisplayLevel::Off
+                || self.brightness_ready_for_standby(std::time::Instant::now()));
         let mut powered_off = self.powered_off;
+        let was_off = powered_off.is_some();
         for t in &mut self.targets {
             match plan_for(level, t.cap) {
                 Mechanism::Ddc => match level {
@@ -292,18 +574,35 @@ impl Resolver {
                             needs_overlay = true;
                             continue;
                         };
-                        if !d.set_brightness(p) {
-                            // The readback did not confirm. This is how an HDR
-                            // toggle becomes transparent: remember that DDC
-                            // brightness is not working and fall through to the
-                            // overlay in this same call, so the user never sees
-                            // a missed dim.
-                            tracing::info!(
-                                monitor = %t.description,
-                                "DDC brightness unconfirmed (HDR?); using the overlay"
-                            );
-                            t.cap.brightness_confirmed = false;
-                            needs_overlay = true;
+                        let outcome = d.set_brightness(p);
+                        if outcome != ddc::DimOutcome::AtFloor {
+                            self.last_brightness_io = Some(std::time::Instant::now());
+                        }
+                        match outcome {
+                            ddc::DimOutcome::Confirmed => {}
+                            ddc::DimOutcome::AtFloor => {
+                                // The panel is already as dark as DDC can make
+                                // it. DDC itself is fine, so do not write it
+                                // off: overlay this dim and try DDC next time.
+                                tracing::info!(
+                                    monitor = %t.description,
+                                    "panel already at minimum brightness; using the overlay"
+                                );
+                                needs_overlay = true;
+                            }
+                            ddc::DimOutcome::Unconfirmed => {
+                                // The readback did not confirm. This is how an
+                                // HDR toggle becomes transparent: remember that
+                                // DDC brightness is not working and fall
+                                // through to the overlay in this same call, so
+                                // the user never sees a missed dim.
+                                tracing::info!(
+                                    monitor = %t.description,
+                                    "DDC dimming unconfirmed; using the overlay"
+                                );
+                                t.cap.brightness_confirmed = false;
+                                needs_overlay = true;
+                            }
                         }
                     }
                     DisplayLevel::Off => {
@@ -312,7 +611,7 @@ impl Resolver {
                             continue;
                         };
                         if d.set_power(false) {
-                            powered_off = true;
+                            powered_off = Some(PoweredOff::Ddc);
                         } else {
                             tracing::info!(
                                 monitor = %t.description,
@@ -326,9 +625,9 @@ impl Resolver {
                 },
                 Mechanism::Overlay => needs_overlay = true,
                 Mechanism::Broadcast => {
-                    if broadcast_allowed(&strategy, count) {
+                    if can_broadcast {
                         broadcast::set_power(false);
-                        powered_off = true;
+                        powered_off = Some(PoweredOff::Standby);
                     } else {
                         needs_overlay = true;
                     }
@@ -337,6 +636,13 @@ impl Resolver {
         }
 
         self.powered_off = powered_off;
+        if powered_off.is_some() && !was_off {
+            let now = std::time::Instant::now();
+            self.power_changed_at = Some(now);
+            if powered_off == Some(PoweredOff::Standby) {
+                self.standby = Some(standby::StandbyWake::new(now, power::display_report()));
+            }
+        }
 
         // One overlay pass covers every monitor that needed it. `Black` always
         // lands here, which is the point: it must not power-cycle the panel.
@@ -352,6 +658,18 @@ pub trait DisplayControl: Send {
     /// Bring every target monitor to `level`. Errors are logged internally;
     /// a failure must never propagate into a state change (spec §8).
     fn apply(&mut self, level: DisplayLevel);
+
+    fn windows_off(&self) -> Option<u32> {
+        None
+    }
+
+    fn camera_wake(&mut self, _frame: Option<WakeFrame>) {
+        self.apply(DisplayLevel::Full);
+    }
+
+    fn input_wake(&mut self) {
+        self.apply(DisplayLevel::Full);
+    }
 }
 
 pub struct SpyDisplay {
@@ -419,149 +737,15 @@ mod awake_hold_tests {
 }
 
 #[cfg(test)]
-mod resolver_tests {
-    use super::*;
-
-    #[test]
-    fn broadcast_is_refused_automatically_when_several_monitors_are_attached() {
-        assert!(!broadcast_allowed("auto", 2));
-        assert!(broadcast_allowed("auto", 1));
-        // explicit opt-in overrides the quarantine
-        assert!(broadcast_allowed("broadcast", 3));
-    }
-
-    #[test]
-    fn dim_falls_through_to_overlay_when_ddc_does_not_confirm() {
-        let plan = plan_for(
-            DisplayLevel::Dim(20),
-            DdcCapability {
-                brightness_confirmed: false,
-                power: true,
-            },
-        );
-        assert_eq!(plan, Mechanism::Overlay);
-
-        let plan = plan_for(
-            DisplayLevel::Dim(20),
-            DdcCapability {
-                brightness_confirmed: true,
-                power: true,
-            },
-        );
-        assert_eq!(plan, Mechanism::Ddc);
-    }
-
-    #[test]
-    fn black_never_uses_ddc() {
-        let plan = plan_for(
-            DisplayLevel::Black,
-            DdcCapability {
-                brightness_confirmed: true,
-                power: true,
-            },
-        );
-        assert_eq!(
-            plan,
-            Mechanism::Overlay,
-            "Black must not power-cycle the panel"
-        );
-    }
-
-    #[test]
-    fn off_prefers_ddc_and_degrades_to_the_broadcast_not_the_overlay() {
-        let cap = DdcCapability {
-            brightness_confirmed: true,
-            power: true,
-        };
-        assert_eq!(plan_for(DisplayLevel::Off, cap), Mechanism::Ddc);
-
-        // Regression: this used to answer `Overlay`, which made
-        // `Mechanism::Broadcast` unreachable from `plan_for` and left
-        // `broadcast::set_power` as dead code. On a machine whose panel does
-        // not speak DDC/CI -- which is the machine VISOR was written on --
-        // that silently turned `Deep` into a second `Away`: a black overlay
-        // over a panel that was still fully powered.
-        let cap = DdcCapability {
-            brightness_confirmed: true,
-            power: false,
-        };
-        assert_eq!(plan_for(DisplayLevel::Off, cap), Mechanism::Broadcast);
-    }
-
-    #[test]
-    fn every_mechanism_is_reachable_from_plan_for() {
-        // The bug above was not that a branch was wrong, it was that a whole
-        // mechanism had no way to be selected. This asserts the enum and the
-        // planner cannot drift apart again.
-        let caps = [
-            DdcCapability {
-                brightness_confirmed: true,
-                power: true,
-            },
-            DdcCapability {
-                brightness_confirmed: false,
-                power: false,
-            },
-        ];
-        let levels = [
-            DisplayLevel::Full,
-            DisplayLevel::Dim(20),
-            DisplayLevel::Black,
-            DisplayLevel::Off,
-        ];
-        let mut seen = Vec::new();
-        for c in caps {
-            for l in levels {
-                let m = plan_for(l, c);
-                if !seen.contains(&m) {
-                    seen.push(m);
-                }
-            }
-        }
-        for m in [Mechanism::Ddc, Mechanism::Overlay, Mechanism::Broadcast] {
-            assert!(seen.contains(&m), "{m:?} is unreachable from plan_for");
-        }
-    }
-
-    #[test]
-    fn a_monitor_with_no_saved_brightness_is_not_retried() {
-        // Without this the pump thread sleeps 750ms on every single restore
-        // for a panel that can never answer -- the HDR case.
-        assert_eq!(restore_attempts(false), 0);
-        assert!(
-            restore_attempts(true) > 1,
-            "a readable panel must still get the just-woke retry"
-        );
-    }
-
-    #[test]
-    fn the_channel_display_forwards_levels_without_touching_windows() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut d = ChannelDisplay { tx };
-        d.apply(DisplayLevel::Dim(20));
-        d.apply(DisplayLevel::Full);
-        assert_eq!(rx.try_recv(), Ok(DisplayLevel::Dim(20)));
-        assert_eq!(rx.try_recv(), Ok(DisplayLevel::Full));
-    }
-
-    #[test]
-    fn a_dropped_receiver_does_not_panic_the_engine() {
-        // Spec §8: a display failure must never propagate into a state change.
-        let (tx, rx) = std::sync::mpsc::channel();
-        drop(rx);
-        let mut d = ChannelDisplay { tx };
-        d.apply(DisplayLevel::Black); // must not panic
-    }
-}
+mod resolver_tests;
 
 #[cfg(test)]
 mod send_guard {
     /// Ruling F8, held up by the type system rather than by convention.
     ///
     /// `ChannelDisplay` is what crosses onto the engine thread, so it must be
-    /// `Send`. `Resolver` must NOT be -- it owns overlay `HWND`s that belong to
-    /// the pump thread and `PHYSICAL_MONITOR` handles that are not `Send` --
-    /// and that is enforced by `Resolver` deliberately not implementing the
+    /// `Send`. `Resolver` must NOT be -- it owns `PHYSICAL_MONITOR` handles that
+    /// are not `Send` -- and that is enforced by `Resolver` deliberately not implementing the
     /// `Send`-bounded `DisplayControl` trait. A stable-Rust test cannot assert
     /// the absence of an auto trait, so this pins the half that is assertable;
     /// the other half is enforced at the `Engine::new` call site in `main`.

@@ -1,7 +1,10 @@
 use windows::Win32::Foundation::{BOOL, LPARAM, RECT, TRUE};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+    DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors,
+    GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
 };
+use windows::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
+use windows::core::{HSTRING, PCWSTR};
 
 #[derive(Debug, Clone)]
 pub struct MonitorInfo {
@@ -51,6 +54,39 @@ pub fn enumerate() -> Vec<MonitorInfo> {
         );
     }
     out
+}
+
+/// Match a monitor across new GDI handles without confusing cloned displays.
+pub(super) fn interface_name(description: &str) -> Option<String> {
+    let name = HSTRING::from(description);
+    let mut identity = None;
+    for index in 0.. {
+        let mut device = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the adapter name and the sized output struct live across the call.
+        let found = unsafe {
+            EnumDisplayDevicesW(
+                PCWSTR(name.as_ptr()),
+                index,
+                &mut device,
+                EDD_GET_DEVICE_INTERFACE_NAME,
+            )
+        };
+        if !found.as_bool() {
+            break;
+        }
+        if device.StateFlags & DISPLAY_DEVICE_ACTIVE != 0 {
+            let id = String::from_utf16_lossy(&device.DeviceID);
+            let id = id.trim_end_matches('\0');
+            if id.is_empty() || identity.is_some() {
+                return None;
+            }
+            identity = Some(id.to_ascii_lowercase());
+        }
+    }
+    identity
 }
 
 /// Spec §7 `display.targets` — empty means every monitor.

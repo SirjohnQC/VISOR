@@ -5,9 +5,6 @@ The reference this window is built against. Colour tokens live in
 window is below, because it existed nowhere but a conversation transcript
 until this file.
 
-Canvas of the five states:
-<https://claude.ai/code/artifact/6d5132ce-c86b-4250-b9f3-da3dd85b7423>
-
 ---
 
 ## 1. The governing rule
@@ -19,7 +16,8 @@ Canvas of the five states:
 
 No brand accent, no coloured buttons, no gradient hero. Wordmark, buttons,
 labels and diagnostics are all neutral grey. Chroma is spent exclusively on the
-face-ratio state, the Degraded warning, and the focus ring. That is what makes
+measurement's state (the face ratio, or in person mode the person's share of
+the picture), the Degraded warning, and the focus ring. That is what makes
 a glance work: if there is colour on screen it is telling you about your face
 ratio, and nothing else ever will.
 
@@ -85,7 +83,7 @@ or they blur at 125%/150%.
 | 586 | 16 | Section label "DISPLAY" |
 | 606 | 36 | Diagnostics (two 18px lines) |
 | 654 | 1 | Hairline, full bleed |
-| 656 | 40 | Footer actions (buttons 28 tall at 662–690) |
+| 656 | 40 | Footer: `Pause` left, `Settings →` right, both C4 (28 tall at 662–690) |
 
 Rail block internal lanes, relative to y448: marker labels 0–14, handle lane
 14–28 (centres y21), track 28–56, axis ticks 56–70, summary 72–86.
@@ -94,15 +92,67 @@ Rail block internal lanes, relative to y448: marker labels 0–14, handle lane
 
 ## 4. Control inventory
 
-Five types. That is the budget. Explicitly **not** introduced: scrollbar, text
+Six types. That is the budget. Explicitly **not** introduced: scrollbar, text
 input, dropdown, checkbox/toggle, tabs, accordion, hover tooltips (every hover
 explanation is instead a permanent inline caption).
 
-The GUI edits exactly six values — the ones that fail silently:
-`min_face_ratio`, `idle_grace`, `dim_after`, `away_after`, `deep_after`,
-`dim_level`. Everything else stays in TOML and is displayed read-only where
-relevant. Adding `hold_awake_while_present` would cost a whole toggle control
-for one boolean; don't.
+**Page one — the instrument** edits the six values that fail silently:
+the detection threshold, `idle_grace`, `dim_after`, `away_after`,
+`deep_after`, `dim_level`. The detection threshold is whichever one decides:
+`min_face_ratio` in face mode and in "both" (faces decide there), and
+`person_min_area` in person mode. One gauge, one comparison; the quantity
+follows the detector. In person mode and "both" the face also carries the
+person detector's other two rules as rails (§5, "The person rules"). Nothing
+else ever goes on this face.
+
+**The settings pages** edit everything else, every one of it as a C6 Choice.
+There are three, because 19 rows do not fit one 420×696 page and a scrollbar
+is not an option:
+
+| Page | Sections and rows |
+|---|---|
+| Detection | `DETECTION`: `detector`, `camera.device` · `LOG`: `log.level` |
+| Timing | `WATCHING`: `sample_interval`, `away_sample`, `face_confirm` · `WAKING`: `wake_confirm`, `confirm_wakes`, `wake_probation`, `hold_awake_while_present` · `WINDOW`: `theme` |
+| Display and sound | `DISPLAY`: `strategy`, `targets` · `GREETING CHIME`: `enabled`, `speaker`, `volume`, `connect_timeout`, `cooldown` · **Speaker IP address** and `speaker_standby.quiet_period` (once an address is set) |
+
+The grouping follows what fits: with the chime on and a speaker address set,
+the last page is full, so `hold_awake_while_present` sits under `WAKING`
+(where the first version of this page had it) and log detail on the first
+page. A layout test holds every combination to the footer.
+
+This revises an earlier ruling in this file, which said adding
+`hold_awake_while_present` would cost a whole toggle control for one boolean,
+so don't. The objection was right and the conclusion was wrong: the cost is not
+one toggle, it is a *page*, and a page pays for a whole section at once. Three
+things made it affordable, and all three are load-bearing —
+
+1. **The window never resizes.** Every page is 420×696 like page one, so the
+   fixed-layout premise survives and no scrollbar is needed. The size is what
+   the ban on scrollbars actually rests on; the page count is not. When the
+   rows outgrew one page the answer was one more page, reached the same way.
+2. **The instrument face gains one ghost button**, in the footer, which is a
+   C4 that already existed. A settings page has two: `← Back` and, where
+   there is a next page, `More →`. No tab strip, no accordion — those were
+   banned because they put chrome on the instrument, and this puts none there.
+3. **Every setting is a small closed set of sensible values.** Nobody wants
+   `sample_interval = 2.7s`. So all of them are one control, C6, and there is
+   no dropdown, checkbox or radio anywhere: three banned types replaced by
+   one, with nothing hidden behind a collapsed menu.
+
+**The owner's override: the person rules are continuous and live.** An
+earlier version of this page put `person_min_score` and
+`person_min_edge_width` here as four-segment rows, on the reasoning that they
+are set once. The owner overruled it, and was right: a box counts as at the
+desk only if it passes three rules, and the preview showed one unlabelled
+number, gave one rule a live control and left the other two as rows with no
+feedback. Nobody can tune a rule they cannot see working, and four stops are
+not enough to find where a coat on a chair stops counting. So all three are
+continuous, snap to 1%, and live on the instrument beside a reading in the
+same unit, percent (§5).
+
+Implemented in `src/ui/window/settings.rs` (the rows: labels, options, what is
+lit, what a click writes) and `settings_draw.rs` (the one layout walk that both
+the painter and the hit test use) — pure where it can be, like `controls.rs`.
 
 ### C0 — Marker (shared primitive)
 
@@ -128,7 +178,8 @@ preview of where a click would land; clicking animates the nearest marker there
 over 180ms.
 
 ### C2 — Gauge
-The vertical face-ratio instrument. One instance. See §5.
+The vertical threshold instrument: the face ratio, or in person mode the
+nearest person's share of the picture. One instance. See §5.
 
 ### C3 — Plate
 The video surface with overlays. Non-interactive except one embedded C4.
@@ -142,9 +193,68 @@ calm UI. Danger variant (Quit only): hover border and text go `danger`.
 Non-interactive pill, height 20, radius 10, optional 6px leading dot. Camera
 status, display mechanism, forced-strategy note.
 
+### C6 — Choice
+A row of 2–4 segments sharing the content column evenly, 24 tall, radius 6,
+6px gaps. Unselected: `well` fill, Body, `t2`. Selected: `strong` fill, a 1px
+`hair` outline, Body strong, `t1`. Nineteen instances, all on the settings
+pages, and the only control type those pages have.
+
+No chroma, by the governing rule — none of these settings is a measurement.
+Selection is carried by fill *and* text weight so it survives high
+contrast, where a fill difference alone would not.
+
+**A value the config holds that the row does not offer lights nothing.** Not
+the nearest neighbour: showing `2s` selected while the file says `4s` would be
+a lie, and clicking to "fix" it would overwrite something a user typed on
+purpose. The caption instead starts `Config says 4s.`, so a hand-tuned row
+reads as hand-tuned rather than as broken. At the front, not the end: the
+caption is one Micro line, and a long one would push the value off the edge.
+
+A click changes that one field and nothing else, so a hand-edited value in
+another row survives it.
+
+**Device rows** (`camera.device`, `targets`, `speaker`) offer the default plus
+the first three devices Windows reports, asked once each time the window
+opens. A name too long for its segment shows the part in brackets, cut to fit
+(`Speaker (Mu-so BT 62EA)` reads `Mu-so BT 62EA`); the config gets the full
+name or device id.
+
+Clicking the segment already lit does nothing at all. Every other click writes
+`config.toml` immediately and posts a `Reload`; there is no Apply button,
+because a settings page with an unsaved state is a settings page that can lose
+your change.
+
+### Settings page layout
+
+Same 420×696, same title bar, same footer hairline at y654. Content runs y52 →
+y654. A row is 58 tall: label 0–15, caption 16–31, segments 34–58. Sections
+are 16 tall with 6px under them; rows are 6px apart, 14px before the next
+section. The title bar carries the page's name.
+
+A row that does nothing in the current mode is left out, and the rows below
+close up: the person detector's rows in face mode, `wake_probation` with
+`confirm_wakes` off, the chime's details with the chime off. A section left
+with no rows goes too. So positions are computed rather than tabulated, but
+from one walk (`settings_draw::layout`) that the painter and the hit test both
+use. A layout test runs every page in all twelve combinations of detector,
+`confirm_wakes` and chime, and proves the blocks neither overlap nor run past
+the hairline — with no scrollbar, a row that does not fit is a row that is
+simply unreachable.
+
+The footer: `← Back` left, `More →` right where there is a next page, and
+between them a Micro caption, `Timing · saves as you click`, which becomes
+`Not saved: …` in `warn_text` when `Config::validate` refused the change.
+
+**Three settings take effect on the pump thread, not in the engine**: `theme`
+is the window's own palette, and `strategy` and `targets` belong to the
+`Resolver`, which ruling F8 keeps on this side of the channel.
+`Resolver::reconfigure` exists for those two — a plain `rescan` re-probes with the strategy the `Resolver`
+was *built* with, so the setting would have saved and then done nothing until
+the next start.
+
 ---
 
-## 5. The face-ratio interaction
+## 5. The threshold interaction
 
 ### The plate
 **Letterboxed, never cropped.** This is correctness, not aesthetics:
@@ -197,6 +307,60 @@ The **deficit hatch** is the best thing in this design: it draws the exact
 quantity of the problem as an area, on the same scale as the measurement, next
 to a dashed box showing that same shortfall in physical terms. Two views of one
 quantity, side by side.
+
+### Person mode
+
+With `detector = "person"` the gauge measures the nearest person instead of a
+face: the largest box at the desk, or failing that the largest box seen, as a
+share of the picture, against `person_min_area` on a 0.00 → 0.80 scale.
+Everything else on this page is the same instrument — fill, envelope, low tick,
+fraction, hatch, ghost box, `Use` — because the question is the same
+comparison, read in percent (`30% / 20%`, `Use 15%`) like the rails below it.
+
+One exception, because the desk rule has two ways in: a body cut off by the
+bottom edge and wide enough counts however small its box is. When that is
+what is happening, size is beside the point, so there is no hatch, no ghost
+box and no `Use`.
+
+"Both" shows faces, since faces decide there; the person rules are still on
+the face, because the person detector logs there and the log is only worth
+reading against rules you have tuned.
+
+### The person rules
+
+A box counts as at the desk when it is **sure enough** (`person_min_score`),
+and either **fills enough of the picture** (`person_min_area`) or is **cut off
+by the bottom edge and wide enough** (`person_min_edge_width`). Each rule gets
+a continuous control beside a live reading, all in percent:
+
+- **Rails** under the plate, one 25px row each: Caption label saying which rule
+  it is (`How sure it must be`, `Width if cut off at the bottom`, and in "both"
+  `How much it must fill`), an 8px track, the threshold handle in `t1`, the
+  nearest person's value as a 2px tick in `good` or `below`, and the
+  threshold in Body strong on the right. Snap 1%; a click on the track puts the
+  handle there; release saves, as the timing rail does. The plate shortens by
+  the rails' height so the sequence rail below does not move. Person mode has
+  two rails (size is the gauge); "both" has three.
+- **Box labels** on the plate, one per box on a dark ground kept inside the
+  video and clear of the preview button: `86% sure · fills 30%`, plus
+  `· 41% wide` when the bottom edge cuts the box off. Each number is `good` or
+  `below` by its own rule, against the thresholds as they are being dragged. A
+  box that does not count says why on a second line: `not sure enough`, `too
+  far away`, or `too small and too narrow`. When the width rule is the one in
+  play, a bracket along the bottom of the box shows the width it measured.
+- **The verdict** under the fraction, one line: `Counts: 86% sure (needs 70%),
+  fills 30% (needs 20%).`, `Counts: 81% sure (needs 70%), 31% wide at the
+  bottom (needs 25%).`, `Not counted: only 62% sure (needs 70%).`, or `Not
+  counted: fills 5% (needs 20%), 18% wide (needs 25%).`
+
+Chroma on these is spent on the measurement, by the governing rule: pass and
+fail are the measurement. A threshold the file holds as 0.699999988 shows as
+70% and is written back only if its rail is dragged.
+
+The `Use` suggestion is a C4 ghost button right of the fraction, shown in the
+Marginal and Below states only. It sets the threshold to the suggestion (the
+tray check's rule, in hundredths), saves it like a drag release, and restarts
+the confirmation.
 
 ### Confirmation
 After any threshold change the envelope resets and a 10s window opens: the
@@ -319,11 +483,11 @@ dimming is off`, `VISOR will not dim or blank while it cannot see. Retrying in
 
 ## 8. Diagnostics
 
-Two Caption lines, deliberately quiet.
+Two Caption lines, deliberately quiet, in words rather than mechanism names.
 
 ```
-[DDC/CI]  LG UltraGear GX7 (\\.\DISPLAY1)
-Backlight dimming, 20% · strategy = auto
+Monitor: LG UltraGear GX7 (\\.\DISPLAY1)
+This monitor can't be dimmed directly, so VISOR covers it with a dark overlay.
 ```
 
 Overlay fallback takes `warn_border` / `warn_text` on the chip only; the body
