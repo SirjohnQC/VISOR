@@ -81,7 +81,7 @@ const MORE: (f32, f32) = (CONTENT_R - 50.0, 676.0);
 fn no_text_overlaps_on_the_instrument_in_any_theme_or_mode() {
     for theme in [Theme::Light, Theme::Dark, Theme::Oled] {
         for mode in ["face", "person", "both"] {
-            let w = TuningWindow::create(theme).expect("window");
+            let w = super::tests::window(theme);
             let mut cfg = Config::default();
             cfg.presence.detector = mode.to_string();
             let status = WindowStatus {
@@ -131,7 +131,7 @@ fn no_text_overlaps_on_the_instrument_in_any_theme_or_mode() {
 #[test]
 fn no_text_overlaps_on_any_settings_page_in_any_theme_or_mode() {
     for theme in [Theme::Light, Theme::Dark, Theme::Oled] {
-        let w = TuningWindow::create(theme).expect("window");
+        let w = super::tests::window(theme);
         w.set_choices(super::settings::tests::choices());
         for cfg in super::settings::tests::every_mode() {
             w.set_config(&cfg);

@@ -1,6 +1,4 @@
 //! The tuning window's Win32 class and window procedure.
-//! Split out of `window.rs` to keep that file under the size limit; the
-//! code is unchanged.
 
 use super::*;
 use windows::Win32::UI::WindowsAndMessaging::{CS_DBLCLKS, WM_LBUTTONDBLCLK};
@@ -57,8 +55,6 @@ pub(super) unsafe extern "system" fn wndproc(
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
-            // Closing hides to the tray; VISOR keeps running. Quitting is a
-            // separate, deliberate act from the tray menu or the footer.
             // The client can still change size under us (DPI moves, a theme
             // change). A render target left at the old size stretches or
             // clips everything, so follow it.
@@ -102,6 +98,8 @@ pub(super) unsafe extern "system" fn wndproc(
                 }
                 LRESULT(0)
             }
+            // Closing hides to the tray; VISOR keeps running. Quitting is a
+            // separate, deliberate act from the tray menu or the footer.
             WM_CLOSE => {
                 if let Some(this) = this {
                     this.hide();

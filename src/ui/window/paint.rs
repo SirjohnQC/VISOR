@@ -1,6 +1,5 @@
 //! Painting the tuning window: the bitmap upload and everything drawn between
-//! `BeginDraw` and `EndDraw`. Split out of `window.rs` to keep that file
-//! under the size limit; the code is unchanged.
+//! `BeginDraw` and `EndDraw`.
 
 use super::*;
 
@@ -8,7 +7,7 @@ impl TuningWindow {
     /// Upload the newest luminance frame into a reusable D2D bitmap.
     ///
     /// The frame is one byte per pixel and D2D wants four, so it is expanded
-    /// into a scratch buffer kept between frames. At 15fps a fresh 1.2 MB
+    /// into a scratch buffer kept between frames. At 10 fps a fresh
     /// allocation per frame would be the most expensive thing in an otherwise
     /// 1 Hz program.
     pub(super) fn upload(
@@ -490,7 +489,7 @@ impl TuningWindow {
             if let Ok(geo) = self.d2d.CreateRoundedRectangleGeometry(&outline)
                 && let Ok(layer) = t.CreateLayer(None)
             {
-                let params = windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS {
+                let mut params = windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS {
                     contentBounds: outline.rect,
                     geometricMask: std::mem::ManuallyDrop::new(Some(geo.into())),
                     maskAntialiasMode:
@@ -531,6 +530,9 @@ impl TuningWindow {
                     }
                 }
                 t.PopLayer();
+                // SAFETY: `params` is not used again; `geometricMask` holds the
+                // one reference `geo.into()` moved in, which nothing else frees.
+                std::mem::ManuallyDrop::drop(&mut params.geometricMask);
             }
             t.DrawRoundedRectangle(&outline, hair, 1.0, None);
 

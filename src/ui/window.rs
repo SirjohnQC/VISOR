@@ -287,8 +287,8 @@ pub struct TuningWindow {
     /// video, which is only known once a frame has been drawn, so hit-testing
     /// reads what the painter last decided rather than guess.
     gauge_extent: Cell<(f32, f32)>,
-    /// Scratch BGRA buffer, reused so a 15fps preview does not allocate
-    /// 1.2 MB per frame.
+    /// Scratch BGRA buffer, reused so a 10 fps preview does not allocate
+    /// per frame.
     bgra: RefCell<Vec<u8>>,
     preview_on: Cell<bool>,
     status: RefCell<WindowStatus>,
@@ -501,6 +501,16 @@ impl TuningWindow {
         }
     }
 
+    /// Put the handles back on the values VISOR is running, after a save
+    /// that failed. `take_edits` already cleared `dirty`, and an unchanged
+    /// status never reseeds them, so they would keep showing the refused values.
+    pub fn revert_edits(&self, running: Editable) {
+        if self.grab.get().is_none() && !self.dirty.get() {
+            self.edits.set(running);
+            self.invalidate();
+        }
+    }
+
     /// The current edits, and whether they need saving. Drained by the pump.
     pub fn take_edits(&self) -> Option<Editable> {
         if self.dirty.replace(false) {
@@ -535,13 +545,13 @@ impl TuningWindow {
         (state, self.shown.get(), low)
     }
 
-    /// A click asked to turn the preview on or off; `None` if nothing is
-    /// waiting. Drained by the pump, which owns the command channel.
     /// A click asked to pause (`true`) or resume (`false`). Drained by the pump.
     pub fn take_pause_request(&self) -> Option<bool> {
         self.pending_pause.take()
     }
 
+    /// A click asked to turn the preview on or off; `None` if nothing is
+    /// waiting. Drained by the pump, which owns the command channel.
     pub fn take_preview_request(&self) -> Option<bool> {
         self.pending_preview.take()
     }
@@ -599,8 +609,6 @@ impl TuningWindow {
         }
     }
 
-    /// Route a click. The only live control so far is the preview toggle;
-    /// the markers land next and will hang off the same test.
     fn preview_btn(&self) -> (f32, f32, f32, f32) {
         if self.preview_on.get() {
             PREVIEW_BTN_LIVE
@@ -661,6 +669,8 @@ impl TuningWindow {
             if r.target.EndDraw(None, None).is_err() {
                 drop(slot);
                 *self.renderer.borrow_mut() = None;
+                // The cached bitmap belongs to the dead target.
+                *self.bitmap.borrow_mut() = None;
             }
         }
     }

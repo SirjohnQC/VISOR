@@ -74,9 +74,7 @@ impl WinRtCamera {
         Ok(capture)
     }
 
-    fn try_open(&mut self, sharing: MediaCaptureSharingMode) -> windows::core::Result<()> {
-        let capture = Self::initialize_capture(&HSTRING::from(&self.device), sharing)?;
-
+    fn start_reader(capture: &MediaCapture) -> windows::core::Result<MediaFrameReader> {
         // Ruling F11: pick a colour source. `FrameSources()` can list an
         // infrared or depth stream first on Windows Hello hardware, and face
         // detection on those silently misbehaves.
@@ -106,6 +104,22 @@ impl WinRtCamera {
                 format!("camera frame reader start: {status:?}"),
             ));
         }
+        Ok(reader)
+    }
+
+    fn try_open(&mut self, sharing: MediaCaptureSharingMode) -> windows::core::Result<()> {
+        let capture = Self::initialize_capture(&HSTRING::from(&self.device), sharing)?;
+        let reader = match Self::start_reader(&capture) {
+            Ok(reader) => reader,
+            Err(error) => {
+                // Dropping a MediaCapture does not release the camera; without
+                // this the exclusive fallback or the next retry finds it held.
+                if let Err(close_error) = capture.Close() {
+                    tracing::warn!(%close_error, "camera close failed after a failed open");
+                }
+                return Err(error);
+            }
+        };
 
         if let Some(notify) = self.frame_notifier.clone() {
             let stream = Arc::new(Mutex::new(MotionStream::new(!self.preview)));

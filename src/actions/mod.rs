@@ -13,7 +13,6 @@ pub mod overlay;
 pub mod power;
 mod rescan;
 mod restore_retry;
-pub use restore_retry::brightness_to_keep;
 pub mod speaker_standby;
 pub mod standby;
 mod wake_probe;
@@ -23,6 +22,11 @@ mod wake_probe;
 /// after a power-off; reacting to it as a new monitor reset VISOR and lost
 /// track of the panel being off.
 const POWER_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Whether the panel is in, or on its way out of, Windows standby.
+fn standby_wake_needed(powered_off: Option<PoweredOff>, wake_in_progress: bool) -> bool {
+    powered_off == Some(PoweredOff::Standby) || wake_in_progress
+}
 
 /// How VISOR powered the panel down, which decides how it brings it back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,6 +356,21 @@ impl Resolver {
                 t.cap.brightness_confirmed,
             )
         })
+    }
+
+    /// Leave the display lit for good. `apply(Full)` only queues the wake for a
+    /// panel in Windows standby and `tick` sends it after a dwell, but `tick`
+    /// never runs again at exit, so the wake goes out here without the dwell.
+    pub fn shutdown(&mut self) {
+        let standby_pending = standby_wake_needed(
+            self.powered_off,
+            self.standby.as_ref().is_some_and(|s| s.in_progress()),
+        );
+        self.apply(DisplayLevel::Full);
+        if standby_pending {
+            broadcast::set_power(true);
+            broadcast::wake();
+        }
     }
 
     /// Spec §6.2 — restore in a fixed order rather than by picking a mechanism.
@@ -725,9 +744,8 @@ mod send_guard {
     /// Ruling F8, held up by the type system rather than by convention.
     ///
     /// `ChannelDisplay` is what crosses onto the engine thread, so it must be
-    /// `Send`. `Resolver` must NOT be -- it owns overlay `HWND`s that belong to
-    /// the pump thread and `PHYSICAL_MONITOR` handles that are not `Send` --
-    /// and that is enforced by `Resolver` deliberately not implementing the
+    /// `Send`. `Resolver` must NOT be -- it owns `PHYSICAL_MONITOR` handles that
+    /// are not `Send` -- and that is enforced by `Resolver` deliberately not implementing the
     /// `Send`-bounded `DisplayControl` trait. A stable-Rust test cannot assert
     /// the absence of an auto trait, so this pins the half that is assertable;
     /// the other half is enforced at the `Engine::new` call site in `main`.

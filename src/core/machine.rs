@@ -119,7 +119,7 @@ pub struct Machine {
     /// Spec §7 `hold_awake_while_present`. Off by default.
     awake_hold: bool,
     /// Last value of `SetAwakeHold` actually emitted, so the effect is only
-    /// re-emitted on change (ruling F5(b)).
+    /// re-emitted on change.
     awake_hold_asserted: bool,
 }
 
@@ -223,9 +223,8 @@ impl Machine {
     }
 
     /// Spec §7 — `SetAwakeHold` is emitted only when the presence-derived
-    /// value actually changes, never on every tick (ruling F5(b)); otherwise
-    /// it would break the `assert!(fx.is_empty())` tests from Tasks 2-4
-    /// whenever the hold is enabled.
+    /// value actually changes, never on every tick; otherwise
+    /// quiet ticks would carry an effect whenever the hold is enabled.
     fn awake_hold_effect(&mut self, new_state: State) -> Option<Effect> {
         if !self.awake_hold {
             return None;
@@ -238,6 +237,12 @@ impl Machine {
         Some(Effect::SetAwakeHold(present))
     }
 
+    fn push_awake_hold(&mut self, fx: &mut Vec<Effect>) {
+        if let Some(e) = self.awake_hold_effect(self.state) {
+            fx.push(e);
+        }
+    }
+
     fn recover_from_fault(&mut self) -> Vec<Effect> {
         self.state = State::Active;
         self.miss_streak_start = None;
@@ -248,7 +253,7 @@ impl Machine {
         Vec::new()
     }
 
-    pub fn command(&mut self, cmd: Command, _now: Instant) -> (State, Vec<Effect>) {
+    pub fn command(&mut self, cmd: Command) -> (State, Vec<Effect>) {
         match cmd {
             Command::Pause if self.state != State::Paused => {
                 self.state = State::Paused;
@@ -259,17 +264,13 @@ impl Machine {
                 // chance to release the hold. Without it, pausing VISOR would
                 // keep the system awake for the whole duration of the pause.
                 let mut fx = vec![Effect::SetDisplay(DisplayLevel::Full), Effect::CloseCamera];
-                if let Some(e) = self.awake_hold_effect(self.state) {
-                    fx.push(e);
-                }
+                self.push_awake_hold(&mut fx);
                 (self.state, fx)
             }
             Command::Resume if self.state == State::Paused => {
                 self.state = State::Active;
                 let mut fx = Vec::new();
-                if let Some(e) = self.awake_hold_effect(self.state) {
-                    fx.push(e);
-                }
+                self.push_awake_hold(&mut fx);
                 (self.state, fx)
             }
             _ => (self.state, Vec::new()),
@@ -358,7 +359,10 @@ impl Machine {
                 Effect::SetDisplay(DisplayLevel::Black),
                 Effect::SetSampleInterval(self.cfg.away_sample),
             ],
-            State::Deep => vec![Effect::SetDisplay(DisplayLevel::Off)],
+            State::Deep => vec![
+                Effect::SetDisplay(DisplayLevel::Off),
+                Effect::SetSampleInterval(self.cfg.away_sample),
+            ],
             _ => Vec::new(),
         }
     }
@@ -393,7 +397,7 @@ impl Machine {
             // Spec §4.7 — the camera is retried on a backing-off clock; a
             // non-Unknown result on a retry returns to Active.
             //
-            // Ruling: this check sits ahead of the `input_active` and
+            // This check sits ahead of the `input_active` and
             // `state == State::Active` blocks below, so returning input does
             // NOT itself lift Degraded. That is intentional: input does not
             // repair a broken camera, and Degraded has already restored the
@@ -426,9 +430,7 @@ impl Machine {
                 fx.push(Effect::SetDisplay(DisplayLevel::Full));
                 fx.push(Effect::CloseCamera);
             }
-            if let Some(e) = self.awake_hold_effect(self.state) {
-                fx.push(e);
-            }
+            self.push_awake_hold(&mut fx);
             return (self.state, fx);
         }
 
@@ -436,21 +438,20 @@ impl Machine {
             self.state = State::Watching;
             self.miss_streak_start = None;
             self.face_run = 0;
+            self.unknown_run = 0;
             self.probation = None;
             self.start_probes_left = START_PROBES;
             self.delivered = false;
             self.power_camera_retry_at = None;
             fx.push(Effect::OpenCamera);
             fx.push(Effect::SetSampleInterval(self.cfg.sample_interval));
-            if let Some(e) = self.awake_hold_effect(self.state) {
-                fx.push(e);
-            }
+            self.push_awake_hold(&mut fx);
             return (self.state, fx);
         }
 
         // Spec §4.7 — three consecutive Unknowns mean we can no longer tell.
         // Leaving the screen dark would be the harmful outcome.
-        // Ruling F4: this must sit below the Active early-return above. A
+        // This must sit below the Active early-return above. A
         // closed camera (the common case, in Active) reports Unknown by
         // design, and counting those ticks would degrade every run by its
         // third tick. Placing it here means unknown_run only accumulates
@@ -510,9 +511,7 @@ impl Machine {
                 self.probation = None;
                 self.miss_streak_start = None;
                 let mut fx = vec![Effect::SetDisplay(DisplayLevel::Full), Effect::CloseCamera];
-                if let Some(e) = self.awake_hold_effect(self.state) {
-                    fx.push(e);
-                }
+                self.push_awake_hold(&mut fx);
                 return (self.state, fx);
             }
         } else if !matches!(face, FaceResult::Unknown) {
@@ -551,14 +550,10 @@ impl Machine {
                 self.wake_event = Some(WakeEvent::Lapsed { from: p.fallback });
                 self.state = p.fallback;
                 fx.extend(self.effects_for_rung(p.fallback));
-                if let Some(e) = self.awake_hold_effect(self.state) {
-                    fx.push(e);
-                }
+                self.push_awake_hold(&mut fx);
                 return (self.state, fx);
             } else {
-                if let Some(e) = self.awake_hold_effect(self.state) {
-                    fx.push(e);
-                }
+                self.push_awake_hold(&mut fx);
                 return (self.state, fx);
             }
         }
@@ -588,13 +583,11 @@ impl Machine {
             self.state = State::Watching;
             fx.push(Effect::SetDisplay(DisplayLevel::Full));
             fx.push(Effect::SetSampleInterval(self.cfg.sample_interval));
-            if let Some(e) = self.awake_hold_effect(self.state) {
-                fx.push(e);
-            }
+            self.push_awake_hold(&mut fx);
             return (self.state, fx);
         }
 
-        // Ladder fall-through — downward-only, per ruling F3 (Task 3). Do NOT
+        // Ladder fall-through — downward-only. Do NOT
         // replace this with `if rung != self.state`.
         let rung = self.rung_for(self.streak_for(now));
         let deeper = match (Self::rung_ordinal(self.state), Self::rung_ordinal(rung)) {
@@ -605,9 +598,7 @@ impl Machine {
             self.state = rung;
             fx.extend(self.effects_for_rung(rung));
         }
-        if let Some(e) = self.awake_hold_effect(self.state) {
-            fx.push(e);
-        }
+        self.push_awake_hold(&mut fx);
         (self.state, fx)
     }
 }

@@ -197,126 +197,6 @@ impl Tracker {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_wake_keeps_only_the_first_key_for_a_short_period() {
-        let mut tracker = Tracker {
-            detail: Detail::High,
-            armed: true,
-            ..Tracker::default()
-        };
-        let now = Instant::now();
-        assert_eq!(tracker.interest(now), Detail::High);
-        tracker.observe(
-            now,
-            Input::Key {
-                virtual_key: 32,
-                scan_code: 57,
-                extended: false,
-                released: false,
-            },
-            None,
-        );
-        tracker.wake(now + Duration::from_millis(20), WakeCause::Input);
-        tracker.observe(
-            now + Duration::from_millis(60),
-            Input::Key {
-                virtual_key: 65,
-                scan_code: 30,
-                extended: false,
-                released: false,
-            },
-            None,
-        );
-        let (cause, input) = tracker
-            .take_report(now + REPORT_DELAY + Duration::from_millis(20), false)
-            .unwrap();
-        assert_eq!(cause, WakeCause::Input);
-        assert!(matches!(
-            input.unwrap().first,
-            Input::Key {
-                virtual_key: 32,
-                ..
-            }
-        ));
-        assert_eq!(tracker.interest(now + REPORT_DELAY), Detail::Off);
-    }
-
-    #[test]
-    fn a_camera_wake_discards_nearby_input_even_if_windows_reported_on_first() {
-        let mut tracker = Tracker {
-            detail: Detail::High,
-            armed: true,
-            ..Tracker::default()
-        };
-        let now = Instant::now();
-        tracker.observe(now, Input::Keyboard, None);
-        tracker.wake(now, WakeCause::Windows);
-        tracker.wake(now, WakeCause::Camera);
-        assert!(matches!(
-            tracker.take_report(now + REPORT_DELAY, false),
-            Some((WakeCause::Camera, None))
-        ));
-    }
-
-    #[test]
-    fn one_pixel_then_a_wiggle_keeps_first_delta_and_peak_displacement() {
-        let mut tracker = Tracker {
-            detail: Detail::High,
-            armed: true,
-            cursor_origin: Some(POINT { x: 400, y: 600 }),
-            ..Tracker::default()
-        };
-        let now = Instant::now();
-        tracker.observe(
-            now,
-            Input::Movement {
-                relative: Some((1, 0)),
-            },
-            Some(POINT { x: 401, y: 600 }),
-        );
-        tracker.wake(now, WakeCause::Input);
-        tracker.observe(
-            now + Duration::from_millis(30),
-            Input::Movement {
-                relative: Some((19, 0)),
-            },
-            Some(POINT { x: 420, y: 600 }),
-        );
-        tracker.observe(
-            now + Duration::from_millis(60),
-            Input::Movement {
-                relative: Some((-20, 0)),
-            },
-            Some(POINT { x: 400, y: 600 }),
-        );
-        tracker.observe(
-            now + Duration::from_millis(160),
-            Input::Movement {
-                relative: Some((99, 0)),
-            },
-            Some(POINT { x: 499, y: 600 }),
-        );
-        let candidate = tracker
-            .take_report(now + REPORT_DELAY, false)
-            .unwrap()
-            .1
-            .unwrap();
-        assert!(matches!(
-            candidate.first,
-            Input::Movement {
-                relative: Some((1, 0))
-            }
-        ));
-        assert_eq!(candidate.movement.packets, 3);
-        assert_eq!(candidate.movement.travel_counts, 40);
-        assert_eq!(candidate.movement.cursor_peak_px, Some(20.0));
-    }
-}
-
 thread_local! {
     // Power notifications, raw input and display actions use the same pump thread.
     static TRACKER: RefCell<Tracker> = RefCell::new(Tracker::default());
@@ -453,5 +333,125 @@ fn report(now: Instant, force: bool) {
                 raw_travel_counts = candidate.movement.travel_counts, cursor_peak_px = ?candidate.movement.cursor_peak_px.map(f64::round), "wake mouse movement");
         }
         Input::Keyboard | Input::Mouse => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wake_keeps_only_the_first_key_for_a_short_period() {
+        let mut tracker = Tracker {
+            detail: Detail::High,
+            armed: true,
+            ..Tracker::default()
+        };
+        let now = Instant::now();
+        assert_eq!(tracker.interest(now), Detail::High);
+        tracker.observe(
+            now,
+            Input::Key {
+                virtual_key: 32,
+                scan_code: 57,
+                extended: false,
+                released: false,
+            },
+            None,
+        );
+        tracker.wake(now + Duration::from_millis(20), WakeCause::Input);
+        tracker.observe(
+            now + Duration::from_millis(60),
+            Input::Key {
+                virtual_key: 65,
+                scan_code: 30,
+                extended: false,
+                released: false,
+            },
+            None,
+        );
+        let (cause, input) = tracker
+            .take_report(now + REPORT_DELAY + Duration::from_millis(20), false)
+            .unwrap();
+        assert_eq!(cause, WakeCause::Input);
+        assert!(matches!(
+            input.unwrap().first,
+            Input::Key {
+                virtual_key: 32,
+                ..
+            }
+        ));
+        assert_eq!(tracker.interest(now + REPORT_DELAY), Detail::Off);
+    }
+
+    #[test]
+    fn a_camera_wake_discards_nearby_input_even_if_windows_reported_on_first() {
+        let mut tracker = Tracker {
+            detail: Detail::High,
+            armed: true,
+            ..Tracker::default()
+        };
+        let now = Instant::now();
+        tracker.observe(now, Input::Keyboard, None);
+        tracker.wake(now, WakeCause::Windows);
+        tracker.wake(now, WakeCause::Camera);
+        assert!(matches!(
+            tracker.take_report(now + REPORT_DELAY, false),
+            Some((WakeCause::Camera, None))
+        ));
+    }
+
+    #[test]
+    fn one_pixel_then_a_wiggle_keeps_first_delta_and_peak_displacement() {
+        let mut tracker = Tracker {
+            detail: Detail::High,
+            armed: true,
+            cursor_origin: Some(POINT { x: 400, y: 600 }),
+            ..Tracker::default()
+        };
+        let now = Instant::now();
+        tracker.observe(
+            now,
+            Input::Movement {
+                relative: Some((1, 0)),
+            },
+            Some(POINT { x: 401, y: 600 }),
+        );
+        tracker.wake(now, WakeCause::Input);
+        tracker.observe(
+            now + Duration::from_millis(30),
+            Input::Movement {
+                relative: Some((19, 0)),
+            },
+            Some(POINT { x: 420, y: 600 }),
+        );
+        tracker.observe(
+            now + Duration::from_millis(60),
+            Input::Movement {
+                relative: Some((-20, 0)),
+            },
+            Some(POINT { x: 400, y: 600 }),
+        );
+        tracker.observe(
+            now + Duration::from_millis(160),
+            Input::Movement {
+                relative: Some((99, 0)),
+            },
+            Some(POINT { x: 499, y: 600 }),
+        );
+        let candidate = tracker
+            .take_report(now + REPORT_DELAY, false)
+            .unwrap()
+            .1
+            .unwrap();
+        assert!(matches!(
+            candidate.first,
+            Input::Movement {
+                relative: Some((1, 0))
+            }
+        ));
+        assert_eq!(candidate.movement.packets, 3);
+        assert_eq!(candidate.movement.travel_counts, 40);
+        assert_eq!(candidate.movement.cursor_peak_px, Some(20.0));
     }
 }

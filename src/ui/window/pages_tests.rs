@@ -6,16 +6,13 @@ use super::settings::{Block, Field, Page, visible_blocks};
 use super::settings_draw::{
     FOOT_LEFT, FOOT_RIGHT, FOOTER_HAIRLINE, block_height, layout, segment_at, segment_rect,
 };
+use super::tests::window;
 use super::*;
 use crate::config::Config;
 use std::time::Duration;
 
 fn centre(b: (f32, f32, f32, f32)) -> (f32, f32) {
     ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0)
-}
-
-fn window(theme: Theme) -> Box<TuningWindow> {
-    TuningWindow::create(theme).expect("could not create the tuning window")
 }
 
 /// With no scrollbar, a row past the footer is a row nobody can reach.

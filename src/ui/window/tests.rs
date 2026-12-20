@@ -11,7 +11,7 @@ fn the_window_is_the_size_the_design_specifies() {
 fn tuning_window_opens_and_restores_after_hidden_startup() {
     use windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE;
 
-    let w = win();
+    let w = window(Theme::Dark);
     w.show();
     // SAFETY: the test owns this live window on the current thread.
     unsafe {
@@ -43,9 +43,7 @@ fn tuning_window_is_visible_by_eye() {
         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
     };
     let themes = [Theme::Dark, Theme::Oled, Theme::Light];
-    let Some(w) = TuningWindow::create(Theme::Dark) else {
-        panic!("could not create the tuning window");
-    };
+    let w = window(Theme::Dark);
     w.show();
     for theme in themes {
         println!("showing {theme:?} for 4s");
@@ -116,9 +114,7 @@ fn clicking_the_button_asks_the_engine_rather_than_acting() {
     // The window does not own the camera or the command channel. It
     // leaves a note; the pump posts it. That is what keeps the label, the
     // engine and the camera LED from ever disagreeing.
-    let Some(w) = TuningWindow::create(Theme::Dark) else {
-        panic!("could not create the tuning window");
-    };
+    let w = window(Theme::Dark);
     assert_eq!(w.take_preview_request(), None, "nothing pending at rest");
 
     let (l, t, r, b) = PREVIEW_BTN_IDLE;
@@ -143,9 +139,7 @@ fn clicking_the_button_asks_the_engine_rather_than_acting() {
 
 #[test]
 fn a_click_outside_the_button_does_nothing() {
-    let Some(w) = TuningWindow::create(Theme::Dark) else {
-        panic!("could not create the tuning window");
-    };
+    let w = window(Theme::Dark);
     w.on_click(5.0, 5.0);
     w.on_click(WIN_W - 5.0, WIN_H - 5.0);
     assert_eq!(w.take_preview_request(), None);
@@ -155,9 +149,7 @@ fn a_click_outside_the_button_does_nothing() {
 fn hiding_the_window_gives_the_camera_back() {
     // The one rule that must not have an exception: no path may leave the
     // lens held open behind a window nobody can see.
-    let Some(w) = TuningWindow::create(Theme::Dark) else {
-        panic!("could not create the tuning window");
-    };
+    let w = window(Theme::Dark);
     w.set_preview_state(true);
     let _ = w.take_preview_request();
     w.hide();
@@ -170,9 +162,7 @@ fn hiding_the_window_gives_the_camera_back() {
 
 #[test]
 fn hiding_a_window_that_never_held_the_camera_asks_for_nothing() {
-    let Some(w) = TuningWindow::create(Theme::Dark) else {
-        panic!("could not create the tuning window");
-    };
+    let w = window(Theme::Dark);
     w.hide();
     assert_eq!(w.take_preview_request(), None);
 }
@@ -183,9 +173,7 @@ fn a_frame_is_drawn_letterboxed_without_crashing() {
     // bitmap created then reused, the brackets scaled onto it -- at two
     // aspect ratios, because the letterbox arithmetic is where cropping
     // would silently creep back in.
-    let Some(w) = TuningWindow::create(Theme::Dark) else {
-        panic!("could not create the tuning window");
-    };
+    let w = window(Theme::Dark);
     w.set_preview_state(true);
     w.set_frame(frame(640, 480, 120)); // 4:3, fills the plate
     w.paint();
@@ -211,9 +199,7 @@ fn a_frame_is_drawn_letterboxed_without_crashing() {
 
 #[test]
 fn a_malformed_frame_is_refused_rather_than_read_past() {
-    let Some(w) = TuningWindow::create(Theme::Dark) else {
-        panic!("could not create the tuning window");
-    };
+    let w = window(Theme::Dark);
     w.set_preview_state(true);
     w.set_frame(PreviewFrame {
         width: 64,
@@ -230,9 +216,7 @@ fn a_malformed_frame_is_refused_rather_than_read_past() {
 fn turning_the_preview_off_drops_the_last_frame() {
     // Otherwise the plate keeps showing a picture of the user beside a
     // chip that says the camera is off.
-    let Some(w) = TuningWindow::create(Theme::Dark) else {
-        panic!("could not create the tuning window");
-    };
+    let w = window(Theme::Dark);
     w.set_preview_state(true);
     w.set_frame(frame(64, 48, 12));
     assert!(w.frame.borrow().is_some());
@@ -243,7 +227,7 @@ fn turning_the_preview_off_drops_the_last_frame() {
 
 #[test]
 fn progress_is_stored_and_cleared() {
-    let w = win();
+    let w = window(Theme::Dark);
     let p = Progress {
         at: std::time::Instant::now(),
         secs: 12.0,
@@ -257,7 +241,7 @@ fn progress_is_stored_and_cleared() {
 
 #[test]
 fn capture_status_updates_without_the_preview() {
-    let w = win();
+    let w = window(Theme::Dark);
     for capture in [
         CaptureState::Starting,
         CaptureState::Streaming,
@@ -273,11 +257,8 @@ fn capture_status_updates_without_the_preview() {
     }
 }
 
-fn win() -> Box<TuningWindow> {
-    match TuningWindow::create(Theme::Dark) {
-        Some(w) => w,
-        None => panic!("could not create the tuning window"),
-    }
+pub(super) fn window(theme: Theme) -> Box<TuningWindow> {
+    TuningWindow::create(theme).expect("could not create the tuning window")
 }
 
 /// Where the gauge's threshold grip is drawn, as the painter last placed it.
@@ -288,7 +269,7 @@ fn grip_y(w: &TuningWindow) -> f32 {
 
 #[test]
 fn the_threshold_follows_the_pointer_and_survives_release() {
-    let w = win();
+    let w = window(Theme::Dark);
     let start = w.edits.get().threshold;
 
     // Grab it where it is drawn, then drag upward (a smaller pixel y).
@@ -307,7 +288,7 @@ fn the_threshold_follows_the_pointer_and_survives_release() {
 
 #[test]
 fn the_threshold_cannot_leave_the_scale() {
-    let w = win();
+    let w = window(Theme::Dark);
     let (gt, gb) = w.gauge_extent.get();
     w.on_click(370.0, grip_y(&w));
     w.drag_to(370.0, gb + 500.0);
@@ -321,7 +302,7 @@ fn the_threshold_cannot_leave_the_scale() {
 
 #[test]
 fn in_person_mode_the_gauge_sets_how_close_counts() {
-    let w = win();
+    let w = window(Theme::Dark);
     w.set_status(WindowStatus {
         detector: "person".into(),
         person_min_area: 0.2,
@@ -344,7 +325,7 @@ fn in_person_mode_the_gauge_sets_how_close_counts() {
 
 #[test]
 fn use_sets_the_suggested_line_and_saves_it() {
-    let w = win();
+    let w = window(Theme::Dark);
     w.set_status(WindowStatus {
         threshold: 0.5,
         ..WindowStatus::default()
@@ -363,7 +344,7 @@ fn moving_the_camera_marker_slides_the_whole_sequence() {
     // The three ladder values are stored RELATIVE to idle_grace, so this
     // falls out of the representation. Asserting it pins the behaviour
     // against someone later "fixing" them to be absolute.
-    let w = win();
+    let w = window(Theme::Dark);
     let before = w.edits.get();
     let a = rail_axis();
 
@@ -387,7 +368,7 @@ fn moving_the_camera_marker_slides_the_whole_sequence() {
 fn a_ladder_marker_stops_dead_against_its_neighbour() {
     // Hard clamp, not cascade: dragging dim past black must not silently
     // shove black further out. You went to change one number.
-    let w = win();
+    let w = window(Theme::Dark);
     let before = w.edits.get();
     let a = rail_axis();
 
@@ -410,7 +391,7 @@ fn a_ladder_marker_stops_dead_against_its_neighbour() {
 fn a_status_push_does_not_yank_the_handle_out_of_your_hand() {
     // The pump pushes status every 250ms. Mid-drag that would reseat the
     // value from config and the handle would snap back under the mouse.
-    let w = win();
+    let w = window(Theme::Dark);
     let y = grip_y(&w);
     w.on_click(370.0, y);
     w.drag_to(370.0, y - 30.0);
@@ -445,7 +426,7 @@ fn a_status_push_does_not_yank_the_handle_out_of_your_hand() {
 #[test]
 fn the_dim_slider_snaps_to_fives() {
     // Nobody wants to hunt for 37%.
-    let w = win();
+    let w = window(Theme::Dark);
     w.on_click(dim_axis().pixel_of(20.0), 556.0);
     w.drag_to(dim_axis().pixel_of(63.0), 556.0);
     let v = w.edits.get().dim_level;
@@ -457,7 +438,7 @@ fn the_dim_slider_snaps_to_fives() {
 
 #[test]
 fn clicking_empty_space_grabs_nothing() {
-    let w = win();
+    let w = window(Theme::Dark);
     assert_eq!(w.hit_handle(200.0, 418.0), None, "between sections");
     assert_eq!(w.hit_handle(10.0, 690.0), None, "the footer");
     w.on_click(200.0, 418.0);
@@ -475,7 +456,7 @@ fn double_clicking_a_time_shows_and_saves_whole_seconds() {
         WM_LBUTTONDBLCLK,
     };
 
-    let w = TuningWindow::create(Theme::Dark).expect("window");
+    let w = window(Theme::Dark);
     let mut cfg = Config::default();
     cfg.presence.away_after = Duration::new(24 * 60, 328_857_422);
     cfg.presence.deep_after = Duration::from_secs(30 * 60);
@@ -510,7 +491,7 @@ fn invalid_time_stays_open_and_escape_discards_the_edit() {
         GW_CHILD, GetWindow, SendMessageW, SetWindowTextW, WM_KEYDOWN, WM_LBUTTONDBLCLK,
     };
 
-    let w = TuningWindow::create(Theme::Dark).expect("window");
+    let w = window(Theme::Dark);
     unsafe {
         SendMessageW(
             w.hwnd,
@@ -556,9 +537,7 @@ fn painting_does_not_crash() {
     // clipped rail layer -- had never executed before this test. All of it
     // fails softly by design (VISOR must keep dimming), so without this a
     // window that draws nothing at all looks exactly like a working one.
-    let Some(w) = TuningWindow::create(Theme::Oled) else {
-        panic!("could not create the tuning window");
-    };
+    let w = window(Theme::Oled);
     // With a progress bar, so its draw path runs too.
     w.set_progress(Some(Progress {
         at: std::time::Instant::now(),
@@ -579,9 +558,7 @@ fn a_tuning_window_can_be_created_and_starts_hidden() {
     // Creation is the part that fails on a bad window class or a missing
     // D2D factory, and it fails silently by design (VISOR must keep
     // dimming), so a test is the only thing that would notice.
-    let Some(w) = TuningWindow::create(Theme::Dark) else {
-        panic!("could not create the tuning window");
-    };
+    let w = window(Theme::Dark);
     assert!(!w.is_visible(), "must not appear until asked for");
     assert!(!w.hwnd.0.is_null(), "a real HWND was created");
 }
@@ -613,7 +590,7 @@ fn every_button_label_fits_inside_its_button() {
         ("Turn off preview", PREVIEW_BTN_LIVE),
         ("Resume", super::settings_draw::FOOT_LEFT),
         ("Settings \u{2192}", super::settings_draw::FOOT_RIGHT),
-        ("Use 0.11", win().use_btn()),
+        ("Use 0.11", window(Theme::Dark).use_btn()),
     ] {
         let room = b.2 - b.0 - 16.0;
         let w = caption_width(label);
@@ -678,9 +655,7 @@ fn person_boxes_read_on_the_plate_in_every_theme() {
 #[test]
 fn a_frame_with_people_paints_in_every_theme() {
     for theme in [Theme::Light, Theme::Dark, Theme::Oled] {
-        let Some(w) = TuningWindow::create(theme) else {
-            panic!("could not create the tuning window");
-        };
+        let w = window(theme);
         w.set_preview_state(true);
         let mut f = frame(64, 48, 10);
         f.people = vec![
@@ -710,7 +685,7 @@ fn a_frame_with_people_paints_in_every_theme() {
 
 #[test]
 fn a_new_timeout_from_the_config_reaches_the_rail() {
-    let w = win();
+    let w = window(Theme::Dark);
     w.set_status(WindowStatus {
         deep_after: 1180.0,
         ..WindowStatus::default()
@@ -720,7 +695,7 @@ fn a_new_timeout_from_the_config_reaches_the_rail() {
 
 #[test]
 fn a_body_cut_off_below_reads_as_counted_not_failing() {
-    let w = win();
+    let w = window(Theme::Dark);
     w.set_status(WindowStatus {
         detector: "person".into(),
         person_min_area: 0.7,
@@ -734,7 +709,7 @@ fn a_body_cut_off_below_reads_as_counted_not_failing() {
 
 #[test]
 fn a_person_rail_follows_the_pointer_in_whole_percent_and_saves_on_release() {
-    let w = win();
+    let w = window(Theme::Dark);
     w.set_status(WindowStatus {
         detector: "person".into(),
         person_min_score: 0.7,
@@ -759,4 +734,17 @@ fn a_person_rail_follows_the_pointer_in_whole_percent_and_saves_on_release() {
         w.hit_handle(a.pixel_of(0.3), y2),
         Some(Grab::PersonRail(super::person_rails::Rail::Width))
     );
+}
+
+#[test]
+fn a_refused_save_puts_the_handles_back_on_the_running_values() {
+    let w = window(Theme::Dark);
+    let running = w.edits.get();
+    let mut moved = running;
+    moved.dim_level = (running.dim_level + 7) % 100;
+    w.edits.set(moved);
+    w.dirty.set(true);
+    assert!(w.take_edits().is_some());
+    w.revert_edits(running);
+    assert_eq!(w.edits.get().dim_level, running.dim_level);
 }

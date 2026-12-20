@@ -233,7 +233,7 @@ impl DdcMonitor {
     /// Replace the restore point with one carried over from a previous handle.
     ///
     /// A carried-over value still needs confirmation on the replacement handle.
-    pub fn adopt_saved(&mut self, value: Option<u32>) {
+    fn adopt_saved(&mut self, value: Option<u32>) {
         self.saved = value;
         self.restore_pending = value.is_some();
     }

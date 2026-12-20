@@ -3,18 +3,14 @@
 
 use super::*;
 
-fn win() -> Box<TuningWindow> {
-    TuningWindow::create(Theme::Dark).expect("could not create the tuning window")
-}
-
-use super::tests::frame;
+use super::tests::{frame, window};
 
 /// Delay between a message being posted to the window from another thread and
 /// a pump built like `ui::tray::run` picking it up, in ms: (mean, max).
 fn pump_latency(wait: impl Fn()) -> (f64, f64) {
     use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, PostMessageW};
     const PING: u32 = 0x0400 + 7; // WM_USER + 7
-    let w = win();
+    let w = window(Theme::Dark);
     let hwnd = w.hwnd.0 as isize;
     let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let poster = {
@@ -69,7 +65,7 @@ fn measure_input_latency_paint_and_save_cost() {
         waited.0, waited.1
     );
 
-    let w = win();
+    let w = window(Theme::Dark);
     w.set_preview_state(true);
     w.set_frame(frame(640, 480, 120));
     w.paint();

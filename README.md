@@ -366,7 +366,8 @@ Both live in `%APPDATA%\VISOR\` (or beside `visor.exe` in portable mode; see
 - `%APPDATA%\VISOR\config.toml` — written with defaults the first time VISOR
   runs. Edit it, then choose **Reload config** from the tray menu (or trigger
   a display change / system resume — see below) to pick up the change without
-  restarting.
+  restarting. The one exception is the camera (`[camera] device`, also set
+  in Settings): a change applies after VISOR restarts.
 - `%APPDATA%\VISOR\visor.log.YYYY-MM-DD` — the log, rotated daily, so look
   for today's date rather than a bare `visor.log`. Verbosity is controlled by
   `[log] level` in the config. **Normal** (`"info"`, the default) records

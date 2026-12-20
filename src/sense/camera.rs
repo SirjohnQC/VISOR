@@ -127,17 +127,6 @@ pub trait Camera {
     }
 }
 
-/// Local webcam presence detection via `Windows.Media.Capture` and
-/// `Windows.Media.FaceAnalysis` (spec §5.1) -- no bundled model, no extra
-/// dependency, and nothing that leaves this machine: a frame is decoded,
-/// handed to the detector for a count and a bounding-box ratio, and dropped.
-/// It is never written to disk or encoded (spec §2.1, "no images leave this
-/// machine" is the whole point of routing vision through WinRT).
-///
-/// `capture`/`reader` hold real WinRT objects only while the camera is open;
-/// both are `None` otherwise. `MediaCapture` is not `Send` (see the `Camera`
-/// module doc / task report), so a `WinRtCamera` must be constructed and used
-/// entirely on one thread.
 /// How long to wait before trying a camera again after it failed to start.
 /// Long enough that a missing webcam does not stall the engine thread on
 /// every tick, short enough that plugging one back in is noticed quickly.
@@ -170,6 +159,18 @@ impl LatestFrame {
     }
 }
 
+/// Local webcam presence detection via `Windows.Media.Capture` and
+/// `Windows.Media.FaceAnalysis` (spec §5.1) -- no bundled model, no extra
+/// dependency, and nothing that leaves this machine: a frame is decoded,
+/// handed to the detector for a count and a bounding-box ratio, and dropped.
+/// Only at high log levels is the frame behind a camera wake kept, and the
+/// wake-image writer saves it locally (spec §2.1, "no images leave this
+/// machine" is the whole point of routing vision through WinRT).
+///
+/// `capture`/`reader` hold real WinRT objects only while the camera is open;
+/// both are `None` otherwise. `MediaCapture` is not `Send` (see the `Camera`
+/// module doc / task report), so a `WinRtCamera` must be constructed and used
+/// entirely on one thread.
 pub struct WinRtCamera {
     device: String,
     status: CaptureStatus,
@@ -292,11 +293,11 @@ impl WinRtCamera {
                 return Some(FaceResult::Unknown);
             }
         }
-        if let Some(frame) = self.take_motion_frame(Instant::now()) {
-            if frame.bitmap.is_ok() {
-                self.shared_start = None;
-                return Some(self.detect(frame.bitmap));
-            }
+        if let Some(frame) = self.take_motion_frame(Instant::now())
+            && frame.bitmap.is_ok()
+        {
+            self.shared_start = None;
+            return Some(self.detect(frame.bitmap));
         }
         let Some(frame) = self.acquire_frame(false) else {
             self.frame_missing();
@@ -402,7 +403,7 @@ impl WinRtCamera {
         let height = bitmap.PixelHeight()? as f32;
 
         let faces = detector.DetectFacesAsync(bitmap)?.get()?;
-        let count = faces.Size()? as u8;
+        let count = faces.Size()?.min(255) as u8;
 
         // largest_ratio is FaceBox.Height / frame height (spec §4.2). Do not
         // filter by ratio here -- `min_face_ratio` is applied by the state

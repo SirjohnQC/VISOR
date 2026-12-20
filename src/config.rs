@@ -381,7 +381,9 @@ impl Config {
         if !standby.mu_so_address.trim().is_empty() && standby.effective().is_none() {
             return bad("speaker standby Mu-so address must be an IPv4 address");
         }
-        if standby.quiet_period.is_zero() || standby.windows_output.trim().is_empty() {
+        if standby.effective().is_some()
+            && (standby.quiet_period.is_zero() || standby.windows_output.trim().is_empty())
+        {
             return bad(
                 "speaker standby requires a positive quiet period and a Windows output name",
             );
@@ -535,6 +537,17 @@ person_min_edge_width = 0.4
         let mut c = Config::default();
         c.chime.volume = 0;
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn speaker_standby_fields_are_only_checked_when_it_is_in_use() {
+        let mut c = Config::default();
+        c.speaker_standby.windows_output.clear();
+        c.speaker_standby.quiet_period = std::time::Duration::ZERO;
+        assert!(c.validate().is_ok(), "no Mu-so address: standby is off");
+
+        c.speaker_standby.mu_so_address = "192.168.1.20".into();
+        assert!(c.validate().is_err(), "standby on needs both fields");
     }
 
     #[test]

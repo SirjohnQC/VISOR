@@ -572,8 +572,8 @@ pub fn apply_settings(cfg: &mut Config, draft: &Config) {
 /// otherwise write `dim_after = "8s 483ms 894us 348ns"`, which is a real line
 /// from the owner's config. Only the values that moved are rounded; one that
 /// did not move keeps its exact value unless rounding a neighbour would
-/// collide with it, in which case it is pushed one step, as
-/// `quantise_ladder` does, so the save cannot fail validation.
+/// collide with it, in which case it is pushed one step, so the save cannot
+/// fail validation.
 pub fn apply_edits(cfg: &mut Config, e: &Editable) {
     use crate::ui::controls::{quantise_seconds, step_at};
     let p = &mut cfg.presence;
@@ -585,6 +585,10 @@ pub fn apply_edits(cfg: &mut Config, e: &Editable) {
             d.as_secs_f32()
         }
     };
+    // Quantised values can collide: the drag clamp guarantees only 5 s between
+    // neighbours, but above two minutes the step is 15 s, so 925 and 930 both
+    // land on 930 and `Config::validate` refuses a write the window still
+    // shows as saved.
     let dim = pick(p.dim_after, e.dim_after);
     let mut away = pick(p.away_after, e.away_after);
     if away <= dim {

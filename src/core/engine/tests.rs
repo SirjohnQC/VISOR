@@ -757,3 +757,39 @@ fn a_camera_wake_is_asked_for_again_while_the_display_stays_off() {
     }
     assert_eq!(asked_at, [1, 11, 21]);
 }
+
+#[test]
+fn pausing_does_not_close_a_camera_the_preview_is_holding() {
+    let status = Arc::new(AtomicU8::new(0));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (closes_tx, closes_rx) = std::sync::mpsc::channel();
+    let thread_status = status.clone();
+    // `Engine` is not `Send`, so it is built on the thread that runs it.
+    let handle = std::thread::spawn(move || {
+        let cam = FakeCamera::new(vec![FaceResult::NoFace; 8]);
+        closes_tx.send(cam.close_count()).unwrap();
+        let engine = Engine::new(
+            Config::default(),
+            Arc::new(FakeIdle::new(Duration::ZERO)),
+            Box::new(cam),
+            Box::new(SpyDisplay::new()),
+        );
+        engine.run(rx, thread_status, Arc::new(Mutex::new(None)));
+    });
+    let closes = closes_rx.recv().unwrap();
+
+    tx.send(Command::SetPreview(true)).unwrap();
+    tx.send(Command::Pause).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while State::from_u8(status.load(Ordering::Relaxed)) != State::Paused {
+        assert!(Instant::now() < deadline, "engine never paused");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        closes.load(Ordering::Relaxed),
+        0,
+        "the held camera stays open"
+    );
+    tx.send(Command::Quit).unwrap();
+    handle.join().unwrap();
+}

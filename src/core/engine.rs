@@ -18,31 +18,6 @@ mod motion;
 
 use motion::MotionSchedule;
 
-impl State {
-    pub fn as_u8(self) -> u8 {
-        match self {
-            State::Active => 0,
-            State::Watching => 1,
-            State::Dimmed => 2,
-            State::Away => 3,
-            State::Deep => 4,
-            State::Paused => 5,
-            State::Degraded => 6,
-        }
-    }
-    pub fn from_u8(v: u8) -> State {
-        match v {
-            1 => State::Watching,
-            2 => State::Dimmed,
-            3 => State::Away,
-            4 => State::Deep,
-            5 => State::Paused,
-            6 => State::Degraded,
-            _ => State::Active,
-        }
-    }
-}
-
 /// Where the engine publishes the result of a `CheckCamera` run for the tray
 /// to display. The engine owns the camera, so only it can run the probe.
 pub type CheckSlot = Arc<Mutex<Option<String>>>;
@@ -56,9 +31,6 @@ pub type ProgressSlot = Arc<Mutex<Option<Progress>>>;
 /// lives on the pump thread, so this flag is how the engine learns of it.
 pub type SettlingFlag = Arc<AtomicBool>;
 
-/// How many frames a camera check samples, and how long it waits between them.
-/// Two seconds total: long enough for exposure to settle and for the user to be
-/// looking at the screen, short enough that blocking the tick loop is harmless.
 /// Tick interval while the tuning preview is held: about 10 frames a second.
 /// Each tick runs face detection (and the person model when it is on), so
 /// faster would cost real CPU for little visible gain.
@@ -69,6 +41,9 @@ const PREVIEW_CADENCE: Duration = Duration::from_millis(100);
 /// request, so this only restarts one that gave up.
 const CAMERA_WAKE_REPEAT: Duration = Duration::from_secs(10);
 
+/// How many frames a camera check samples, and how long it waits between them.
+/// Two seconds total: long enough for exposure to settle and for the user to be
+/// looking at the screen, short enough that blocking the tick loop is harmless.
 const CHECK_SAMPLES: usize = 10;
 const CHECK_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -488,8 +463,6 @@ impl Engine {
         );
     }
 
-    /// Blocking loop. Returns when a `Quit` command arrives or the channel
-    /// closes.
     /// Probe the camera a few times and report what it can see.
     ///
     /// Opens the camera if it is closed and closes it again afterwards, so a
@@ -538,6 +511,8 @@ impl Engine {
         verdict
     }
 
+    /// Blocking loop. Returns when a `Quit` command arrives or the channel
+    /// closes.
     pub fn run(mut self, rx: Receiver<Command>, status: Arc<AtomicU8>, check: CheckSlot) {
         let mut next_tick = Some(Instant::now());
         loop {
@@ -593,7 +568,11 @@ impl Engine {
                     status.store(self.state().as_u8(), Ordering::Relaxed);
                 }
                 Ok(cmd) => {
-                    let (state, effects) = self.machine.command(cmd, Instant::now());
+                    let (state, mut effects) = self.machine.command(cmd);
+                    // Same as `reload`: the tuning preview is using the camera.
+                    if self.preview_hold {
+                        effects.retain(|e| *e != Effect::CloseCamera);
+                    }
                     self.update_speaker_standby(!self.preview_hold && state == State::Deep);
                     self.apply(effects, state);
                     status.store(state.as_u8(), Ordering::Relaxed);

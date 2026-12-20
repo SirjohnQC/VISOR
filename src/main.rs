@@ -16,7 +16,6 @@ use std::thread;
 use visor::actions::{ChannelDisplay, Resolver};
 use visor::config::Config;
 use visor::core::engine::Engine;
-use visor::core::types::DisplayLevel;
 use visor::sense::camera::{CaptureStatus, WinRtCamera};
 use visor::sense::idle::Win32Idle;
 
@@ -138,6 +137,7 @@ fn main() {
             None
         }
     };
+    let camera_device = cfg.camera.device.clone();
     let handle = thread::spawn({
         let status = Arc::clone(&status);
         let progress = Arc::clone(&progress);
@@ -146,7 +146,8 @@ fn main() {
         let check_engine = Arc::clone(&check);
         let capture_status = capture_status.clone();
         move || {
-            let camera = Box::new(WinRtCamera::new("").with_capture_status(capture_status));
+            let camera =
+                Box::new(WinRtCamera::new(&camera_device).with_capture_status(capture_status));
             let display = Box::new(ChannelDisplay { tx: level_tx });
             // The chime gets a thread of its own: connecting a Bluetooth
             // speaker can take seconds, and the tick loop must not wait.
@@ -218,6 +219,6 @@ fn main() {
     // So restore here, unconditionally, on the thread that owns the hardware --
     // even if the tray errored or the engine panicked. This is the last line of
     // defence for the one property the whole program exists to guarantee.
-    resolver.apply(DisplayLevel::Full);
+    resolver.shutdown();
     tracing::info!("VISOR stopped");
 }

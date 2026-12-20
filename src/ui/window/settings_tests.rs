@@ -362,6 +362,28 @@ fn a_dragged_duration_is_written_in_whole_seconds() {
 }
 
 #[test]
+fn quantising_the_ladder_cannot_collide_two_markers() {
+    // 925 and 930 both round to 930 at the 15 s step above two minutes.
+    let mut cfg = Config::default();
+    let mut e = edits_of(&cfg);
+    e.dim_after = 20.0;
+    e.away_after = 925.0;
+    e.deep_after = 930.0;
+    apply_edits(&mut cfg, &e);
+    assert!(cfg.validate().is_ok());
+    // The same collision exists below two minutes at 1 s steps.
+    let mut cfg = Config::default();
+    let mut e = edits_of(&cfg);
+    e.dim_after = 20.2;
+    e.away_after = 20.4;
+    e.deep_after = 26.0;
+    apply_edits(&mut cfg, &e);
+    assert!(cfg.presence.dim_after < cfg.presence.away_after);
+    assert!(cfg.presence.away_after < cfg.presence.deep_after);
+    assert!(cfg.validate().is_ok());
+}
+
+#[test]
 fn a_hand_edited_person_threshold_is_not_rewritten_unless_dragged() {
     // The owner's file holds person_min_score = 0.699999988. The rail shows
     // it as 70%; saving anything else must leave it exactly as written.

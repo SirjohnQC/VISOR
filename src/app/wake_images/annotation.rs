@@ -141,8 +141,8 @@ impl Canvas {
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, COLORREF(0xffffff));
             let pixels = slice::from_raw_parts_mut(canvas.pixels.cast::<u8>(), bytes);
-            for (pixel, &gray) in pixels.chunks_exact_mut(4).zip(luma) {
-                pixel.copy_from_slice(&[gray, gray, gray, 0]);
+            for (pixel, &gray) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(luma) {
+                *pixel = [gray, gray, gray, 0];
             }
             Ok(canvas)
         }
@@ -211,7 +211,7 @@ impl Canvas {
         unsafe {
             GdiFlush().ok()?;
             let pixels = slice::from_raw_parts(self.pixels.cast::<u8>(), self.bytes);
-            for (gray, pixel) in luma.iter_mut().zip(pixels.chunks_exact(4)) {
+            for (gray, pixel) in luma.iter_mut().zip(pixels.as_chunks::<4>().0) {
                 *gray = pixel[0];
             }
         }

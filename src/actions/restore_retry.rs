@@ -25,26 +25,6 @@ pub(super) fn retry_now(outstanding: Duration, since_last: Duration) -> bool {
     outstanding < RESTORE_RETRY_FOR && since_last >= RESTORE_RETRY_EVERY
 }
 
-/// What a rescan should keep as the restore point for a monitor.
-///
-/// `DdcMonitor::open` reads the panel's current brightness and treats it as the
-/// user's. That is only true when the panel is actually at the user's
-/// brightness. When the restore did not confirm, the panel is still dim and
-/// the fresh read is a dim value, so the value known before the rescan is the
-/// better answer. Keeping it also matters because `restore_attempts` returns 0
-/// when nothing is saved: a lost brightness disables every future restore.
-pub fn brightness_to_keep(
-    previous: Option<u32>,
-    restore_confirmed: bool,
-    fresh: Option<u32>,
-) -> Option<u32> {
-    if restore_confirmed {
-        fresh.or(previous)
-    } else {
-        previous.or(fresh)
-    }
-}
-
 impl Resolver {
     /// Arm or disarm the re-attempt after a restore. The window is measured
     /// from the FIRST failure, so a panel that refuses every attempt stops
@@ -74,6 +54,10 @@ impl Resolver {
             || self.standby.as_ref().is_some_and(|s| s.in_progress())
             || super::power::display_report().is_some_and(|report| !report.on)
         {
+            // The window counts time the panel could be asked, not time it
+            // was down, or a long standby would use it all up.
+            self.restore_failed_at = Some(now);
+            self.last_retry = None;
             return;
         }
         let since_last = self
@@ -118,21 +102,6 @@ impl Resolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_failed_restore_must_not_let_a_rescan_capture_the_dim() {
-        // Capturing the dim makes 20% the new "full", and the next dim takes
-        // 20% of it: the 100 -> 20 -> 4 -> 1 walk-down `rescan` warns about.
-        assert_eq!(brightness_to_keep(Some(80), false, Some(16)), Some(80));
-        // A confirmed restore means the fresh read is the truth.
-        assert_eq!(brightness_to_keep(Some(80), true, Some(90)), Some(90));
-        // A refused read after a failed restore must not lose what is known.
-        assert_eq!(brightness_to_keep(Some(80), false, None), Some(80));
-        // Nothing saved before: never dimmed over DDC, so the read is safe.
-        assert_eq!(brightness_to_keep(None, true, Some(75)), Some(75));
-        assert_eq!(brightness_to_keep(None, false, Some(75)), Some(75));
-        assert_eq!(brightness_to_keep(None, false, None), None);
-    }
 
     #[test]
     fn a_restore_is_retried_past_the_panels_wake_window() {

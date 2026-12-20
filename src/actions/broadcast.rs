@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, SC_MONITORPOWER, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SYSCOMMAND,
@@ -32,9 +33,6 @@ pub fn set_power(on: bool) {
 /// wake, but Windows still counts the display as off, sends no picture, and the
 /// monitor goes back to sleep. Real input is what Windows turns the display on
 /// for, so this sends a mouse move of zero distance. The pointer does not move.
-///
-/// Give the event an explicit timestamp so the idle source can ignore this
-/// exact input, while still accepting device input around the wake.
 pub fn wake() {
     send_wake_moves(&[(0, 0)]);
 }
@@ -56,6 +54,8 @@ pub fn wake_harder() {
     send_wake_moves(&[(0, 0), (1, 0), (-1, 0)]);
 }
 
+/// Each event gets an explicit timestamp so the idle source can ignore this
+/// exact input, while still accepting device input around the wake.
 fn send_wake_moves(moves: &[(i32, i32)]) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
@@ -97,4 +97,3 @@ pub fn wake_ticks() -> [u32; 2] {
     let ticks = WAKE_TICKS.load(Ordering::Acquire);
     [ticks as u32, (ticks >> 32) as u32]
 }
-use std::sync::atomic::{AtomicU64, Ordering};

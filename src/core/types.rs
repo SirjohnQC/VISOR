@@ -11,6 +11,31 @@ pub enum State {
     Degraded,
 }
 
+impl State {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            State::Active => 0,
+            State::Watching => 1,
+            State::Dimmed => 2,
+            State::Away => 3,
+            State::Deep => 4,
+            State::Paused => 5,
+            State::Degraded => 6,
+        }
+    }
+    pub fn from_u8(v: u8) -> State {
+        match v {
+            1 => State::Watching,
+            2 => State::Dimmed,
+            3 => State::Away,
+            4 => State::Deep,
+            5 => State::Paused,
+            6 => State::Degraded,
+            _ => State::Active,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DisplayLevel {
     Full,

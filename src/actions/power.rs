@@ -24,8 +24,9 @@ const CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6fe69556_704a_47a0_8f24_c2
 /// as a window registers, so this only lasts until then.
 const UNKNOWN: u8 = u8::MAX;
 
+/// The notification number in the high bits, and in the low byte the state:
 /// 0 off, 1 on, 2 dimmed (Windows' own dimming, which still counts as on).
-// Publish the state and notification number together for the engine thread.
+/// Published together so the engine thread reads a matching pair.
 static DISPLAY_REPORT: AtomicU64 = AtomicU64::new(UNKNOWN as u64);
 
 /// One display-state notification: whether it said on, and its number.
@@ -74,7 +75,6 @@ pub unsafe fn on_power_setting(lparam: LPARAM) {
 }
 
 /// The latest display-state report. `None` until Windows has sent one.
-///
 pub fn display_report() -> Option<Report> {
     let report = DISPLAY_REPORT.load(Ordering::Acquire);
     let on = match report as u8 {

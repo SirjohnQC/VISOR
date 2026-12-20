@@ -207,7 +207,6 @@ impl Watch {
         if playback == Playback::Standby {
             if self.sent_at.is_some() {
                 tracing::info!("Mu-so confirmed standby");
-                self.slept = true;
             }
             self.done = true;
             self.speaker = None;
@@ -235,6 +234,9 @@ impl Watch {
         if self.quiet.ready(now, quiet, cfg.quiet_period) && allowed() {
             speaker.standby()?;
             self.sent_at = Some(now);
+            // Set on sending, not on confirmation: the display can wake in
+            // between, and a wake sent to an awake speaker does no harm.
+            self.slept = true;
         }
         Ok(())
     }

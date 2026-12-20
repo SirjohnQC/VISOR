@@ -1,6 +1,4 @@
 //! The tuning window's wording: pure functions from state to sentences.
-//! Split out of `window.rs` to keep that file under the size limit; the
-//! code is unchanged.
 
 use super::*;
 

@@ -103,7 +103,7 @@ fn a_rung_already_reached_is_a_floor_for_progress() {
 fn progress_is_absent_while_paused() {
     let mut m = machine();
     let t0 = Instant::now();
-    m.command(Command::Pause, t0);
+    m.command(Command::Pause);
     assert_eq!(m.progress(Duration::from_secs(100), t0), None);
 }
 
@@ -223,8 +223,7 @@ fn walks_the_full_ladder_on_one_unbroken_streak() {
         FaceResult::NoFace,
         t0 + Duration::from_secs(901),
     );
-    assert_eq!(s, State::Deep);
-    assert_eq!(fx, vec![Effect::SetDisplay(DisplayLevel::Off)]);
+    assert_deep(s, &fx);
 }
 
 #[test]
@@ -500,7 +499,7 @@ fn probation_preserves_the_miss_streak() {
     assert_eq!(s, State::Deep, "streak resumed rather than restarting");
 }
 
-/// Carried over from the Task 3 review: no existing test distinguishes
+/// No other test distinguishes
 /// "2 consecutive hits" from "2 hits ever". Deleting `self.face_run = 0;`
 /// from update_streak's NoFace arm currently survives the whole suite.
 #[test]
@@ -600,14 +599,14 @@ fn pausing_releases_the_awake_hold() {
     // Pause must release it. `step` returns early while Paused, so if the
     // command does not emit this, nothing ever will and the system stays
     // awake for the whole pause.
-    let (s, fx) = m.command(Command::Pause, t0 + Duration::from_secs(5));
+    let (s, fx) = m.command(Command::Pause);
     assert_eq!(s, State::Paused);
     assert!(
         fx.contains(&Effect::SetAwakeHold(false)),
         "pause must release the awake hold, got {fx:?}"
     );
 
-    let (s, fx) = m.command(Command::Resume, t0 + Duration::from_secs(6));
+    let (s, fx) = m.command(Command::Resume);
     assert_eq!(s, State::Active);
     assert!(
         fx.contains(&Effect::SetAwakeHold(true)),
@@ -639,7 +638,7 @@ fn pause_restores_the_display_and_resume_returns_to_active() {
     let mut m = machine();
     let t0 = into_rung(&mut m, State::Away);
 
-    let (s, fx) = m.command(Command::Pause, t0 + Duration::from_secs(50));
+    let (s, fx) = m.command(Command::Pause);
     assert_eq!(s, State::Paused);
     assert_eq!(
         fx,
@@ -655,7 +654,7 @@ fn pause_restores_the_display_and_resume_returns_to_active() {
     assert_eq!(s, State::Paused);
     assert!(fx.is_empty());
 
-    let (s, fx) = m.command(Command::Resume, t0 + Duration::from_secs(1000));
+    let (s, fx) = m.command(Command::Resume);
     assert_eq!(s, State::Active);
     assert!(fx.is_empty());
 }
@@ -719,7 +718,63 @@ fn awake_hold_is_emitted_only_when_enabled() {
     );
 }
 
+/// Deep's effects: the panel off, and the camera back on the away interval
+/// (1 s in `machine()`), whichever way the machine got there.
+fn assert_deep(s: State, fx: &[Effect]) {
+    assert_eq!(s, State::Deep);
+    assert_eq!(
+        fx,
+        [
+            Effect::SetDisplay(DisplayLevel::Off),
+            Effect::SetSampleInterval(Duration::from_secs(1)),
+        ]
+    );
+}
+
 mod degraded;
 mod person;
 mod restart;
 mod sighting;
+
+#[test]
+fn probation_lapsing_to_deep_restores_the_away_sample_interval() {
+    let mut m = machine();
+    let t0 = into_rung(&mut m, State::Deep);
+    m.step(
+        Duration::from_secs(999),
+        PRESENT,
+        t0 + Duration::from_secs(902),
+    );
+    let (s, fx) = m.step(
+        Duration::from_secs(999),
+        FaceResult::NoFace,
+        t0 + Duration::from_secs(913),
+    );
+    assert_deep(s, &fx);
+}
+
+#[test]
+fn unknowns_from_an_earlier_watching_spell_do_not_count_towards_degraded() {
+    let mut m = machine();
+    let t0 = into_watching(&mut m);
+    let mut t = t0;
+    let mut tick = |m: &mut Machine, idle: u64, face| {
+        t += Duration::from_secs(1);
+        m.step(Duration::from_secs(idle), face, t)
+    };
+    // Absorb the start-up window, then leave two Unknowns counted.
+    for _ in 0..START_PROBES + 2 {
+        tick(&mut m, 30, FaceResult::Unknown);
+    }
+    tick(&mut m, 0, FaceResult::Unknown);
+    assert_eq!(m.state(), State::Active);
+    tick(&mut m, 30, FaceResult::Unknown);
+    for _ in 0..START_PROBES + 2 {
+        tick(&mut m, 30, FaceResult::Unknown);
+    }
+    assert_eq!(
+        m.state(),
+        State::Watching,
+        "two fresh Unknowns are not three"
+    );
+}

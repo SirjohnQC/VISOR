@@ -100,64 +100,9 @@ impl PreviewFrame {
     }
 }
 
-/// Copy a strided bitmap buffer into a tightly packed one.
-///
-/// WinRT hands back rows padded to an alignment boundary, so a 641-pixel-wide
-/// `Gray8` frame arrives with rows 644 bytes apart. Treating the buffer as
-/// `width * height` contiguous bytes shifts every row a little further left
-/// than the last and shears the picture diagonally — which looks like a broken
-/// camera rather than a broken index, so it is worth pinning down here.
-///
-/// Returns `None` when the buffer cannot hold the frame it claims to be.
-pub fn tighten_rows(buf: &[u8], stride: usize, width: u32, height: u32) -> Option<Vec<u8>> {
-    let (w, h) = (width as usize, height as usize);
-    if w == 0 || h == 0 || stride < w || buf.len() < stride * h {
-        return None;
-    }
-    let mut out = Vec::with_capacity(w * h);
-    for row in 0..h {
-        let start = row * stride;
-        out.extend_from_slice(&buf[start..start + w]);
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_padded_buffer_is_packed_without_shearing() {
-        // 3x2 image whose rows are 5 bytes apart. The padding bytes (9) must
-        // not appear in the output, and row 1 must start at output index 3 --
-        // an off-by-stride here is exactly the diagonal shear.
-        let buf = [1, 2, 3, 9, 9, 4, 5, 6, 9, 9];
-        let out = tighten_rows(&buf, 5, 3, 2).unwrap();
-        assert_eq!(out, vec![1, 2, 3, 4, 5, 6]);
-    }
-
-    #[test]
-    fn an_unpadded_buffer_is_copied_unchanged() {
-        let buf = [1, 2, 3, 4, 5, 6];
-        assert_eq!(tighten_rows(&buf, 3, 3, 2).unwrap(), vec![1, 2, 3, 4, 5, 6]);
-    }
-
-    #[test]
-    fn a_buffer_too_short_for_its_frame_is_refused() {
-        // Fail toward no preview rather than reading past the end or drawing
-        // garbage: the window shows the last good frame instead.
-        assert_eq!(tighten_rows(&[1, 2, 3], 3, 3, 2), None);
-        assert_eq!(
-            tighten_rows(&[1, 2, 3, 4, 5, 6], 2, 3, 2),
-            None,
-            "stride < width"
-        );
-        assert_eq!(
-            tighten_rows(&[], 0, 0, 0),
-            None,
-            "an empty frame is not a frame"
-        );
-    }
 
     #[test]
     fn the_preview_reports_the_same_ratio_the_machine_would() {

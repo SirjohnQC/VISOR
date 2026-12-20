@@ -32,8 +32,6 @@ mod icon;
 /// wait for it: `wait_for_messages` returns as soon as one arrives.
 const POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// How long a camera-check result stays in the tooltip before the normal state
-/// text takes over again.
 /// How long the pump waits while the tuning window is open. Preview frames
 /// arrive on a channel, not as window messages, so the wait has to be short
 /// enough for them; input wakes the pump at once either way.
@@ -54,6 +52,8 @@ pub(crate) fn wait_for_messages(timeout: std::time::Duration) {
     }
 }
 
+/// How long a camera-check result stays in the tooltip before the normal state
+/// text takes over again.
 const VERDICT_HOLD: std::time::Duration = std::time::Duration::from_secs(12);
 
 /// What draining the display-level channel revealed about the engine thread.
@@ -369,7 +369,7 @@ pub fn run(
             .display_asleep
             .store(resolver.display_asleep(), Ordering::Release);
 
-        // Newest preview frame wins: at 15fps several can queue while a DDC
+        // Newest preview frame wins: at 10 fps several can queue while a DDC
         // write blocks the pump, and drawing the stale ones would just add
         // latency to a picture of the user moving.
         let mut newest = None;
@@ -483,6 +483,7 @@ pub fn run(
                     Err(err) => {
                         tracing::error!(error = %err, "could not save the window's changes");
                         w.set_save_error(Some(err.to_string()));
+                        w.revert_edits(status_of(&cfg).edits());
                     }
                 }
             }

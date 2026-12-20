@@ -143,31 +143,6 @@ pub fn step_at(secs: f32) -> f32 {
     if secs < 120.0 { 1.0 } else { 15.0 }
 }
 
-/// Quantise the three ladder values together, keeping them strictly ordered.
-///
-/// Quantising them independently can collide. The drag clamp guarantees only
-/// `LADDER_GAP` (5s) between neighbours, and above two minutes the step is 15s,
-/// so `away = 925` and `deep = 930` both land on 930. `Config::validate` then
-/// refuses the write and the drag silently fails to save -- while the window
-/// goes on showing the value the user picked, so nothing on screen says the
-/// setting did not take.
-///
-/// Collisions are resolved by pushing the later marker up one step. That is a
-/// push, which dragging deliberately does not do; the difference is that here
-/// the alternative is not a surprising second change but no change at all.
-pub fn quantise_ladder(dim: f32, away: f32, deep: f32) -> (f32, f32, f32) {
-    let dim = quantise_seconds(dim);
-    let mut away = quantise_seconds(away);
-    if away <= dim {
-        away = dim + step_at(dim);
-    }
-    let mut deep = quantise_seconds(deep);
-    if deep <= away {
-        deep = away + step_at(away);
-    }
-    (dim, away, deep)
-}
-
 /// Keep a value at least `gap` away from a neighbour, on the given side.
 ///
 /// The three ladder thresholds must stay ordered. They **hard-clamp** rather
@@ -338,23 +313,6 @@ mod tests {
         for s in TIME_SNAPS {
             assert_eq!(quantise_seconds(s), s, "snap {s} moved");
         }
-    }
-
-    #[test]
-    fn quantising_the_ladder_cannot_collide_two_markers() {
-        // The drag clamp only guarantees LADDER_GAP (5s) between neighbours,
-        // but above two minutes the quantiser steps by 15s -- so 925 and 930
-        // both land on 930, `Config::validate` refuses the write, and the drag
-        // silently fails to save while the window goes on showing what the
-        // user chose. A save that quietly does nothing is the worst outcome
-        // available here, so the quantiser has to keep the order it inherited.
-        let (dim, away, deep) = quantise_ladder(20.0, 925.0, 930.0);
-        assert!(dim < away && away < deep, "got {dim} {away} {deep}");
-        // The same collision exists below two minutes at 1s steps.
-        let (dim, away, deep) = quantise_ladder(20.2, 20.4, 26.0);
-        assert!(dim < away && away < deep, "got {dim} {away} {deep}");
-        // A ladder already legal and on-step passes through untouched.
-        assert_eq!(quantise_ladder(20.0, 45.0, 900.0), (20.0, 45.0, 900.0));
     }
 
     #[test]

@@ -53,27 +53,14 @@ pub(super) unsafe fn centred(
     box_: (f32, f32, f32, f32),
     c: Rgb,
 ) {
-    let w = wide(s);
     let line = 17.0;
     let top = box_.1 + ((box_.3 - box_.1) - line) / 2.0;
+    let at = rect(box_.0, top, box_.2, top + line);
     // SAFETY: the caller guarantees a live draw pass.
     unsafe {
-        let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        let at = rect(box_.0, top, box_.2, top + line);
-        super::text_log::note(&w[..w.len() - 1], f, &at);
-        if let Ok(b) = r.target.CreateSolidColorBrush(&colour(c), None) {
-            r.target.DrawText(
-                &w[..w.len() - 1],
-                f,
-                &rect(box_.0, top, box_.2, top + line),
-                &b,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-        }
+        text_aligned(r, s, f, at, c, DWRITE_TEXT_ALIGNMENT_CENTER);
         let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-        let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     }
 }
 

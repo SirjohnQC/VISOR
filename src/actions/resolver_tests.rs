@@ -102,6 +102,14 @@ fn every_mechanism_is_reachable_from_plan_for() {
 }
 
 #[test]
+fn shutdown_wakes_a_standby_panel_without_waiting_for_tick() {
+    assert!(standby_wake_needed(Some(PoweredOff::Standby), false));
+    assert!(standby_wake_needed(None, true));
+    assert!(!standby_wake_needed(None, false));
+    assert!(!standby_wake_needed(Some(PoweredOff::Ddc), false));
+}
+
+#[test]
 fn a_monitor_with_no_pending_restore_is_not_written_to() {
     assert_eq!(restore_attempts(false), 0);
     assert!(

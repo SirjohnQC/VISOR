@@ -356,7 +356,7 @@ impl Drop for OverlayWindow {
 /// pump.** These are top-level windows; on a thread that never pumps, any
 /// system-wide `SendMessage` broadcast (`WM_SETTINGCHANGE`, `WM_DISPLAYCHANGE`)
 /// blocks until timeout — stalling the sender, not just VISOR. Task 11 routes
-/// creation to the pump thread; until then `main` keeps using `SpyDisplay`.
+/// creation to the pump thread.
 pub struct OverlayControl {
     windows: Vec<OverlayWindow>,
     black: bool,
