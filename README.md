@@ -4,28 +4,7 @@
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4.svg)](#requirements)
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-CE422B.svg)](Cargo.toml)
 
-> **This is a fork.** It is based on [VISOR by SirjohnQC](https://github.com/SirjohnQC/VISOR).
-> The original idea, the design and most of the foundation are theirs, and
-> the credit for them is theirs too. This fork adds features of its own
-> (listed below). It may not keep up with changes made to the original, so
-> for the creator's own version, see their repository.
-
-## Download
-
-VISOR v0.1.3 is available for Windows 10 and 11 (x64).
-
-- [Portable ZIP](https://github.com/Torashin/VISOR/releases/download/v0.1.3/VISOR-v0.1.3-windows-x64-portable.zip).
-  Extract it to a writable folder and run `visor.exe`. The included
-  `visor.portable` file keeps config and logs in that folder.
-- [Standalone `visor.exe`](https://github.com/Torashin/VISOR/releases/download/v0.1.3/visor.exe).
-  Save it in a folder of your choice and run it. By default, config and logs
-  go in `%APPDATA%\VISOR`.
-
-See [GitHub Releases](https://github.com/Torashin/VISOR/releases) for release notes and other versions.
-
-## What this version adds
-
-This version of VISOR has the following features:
+## Features added since v0.1.0
 
 - **Person detection.** A built-in person detector (YOLOX-Nano on Windows ML,
   no extra download) wakes the screen and keeps it on when you are at the
@@ -97,7 +76,7 @@ WinLibs C/C++ tools, CMake, and Ninja on `PATH` to build the bundled JPEG XL
 encoder and the Windows resources. Run the following in PowerShell.
 
 ```
-git clone https://github.com/Torashin/VISOR.git
+git clone https://github.com/SirjohnQC/VISOR.git
 cd VISOR
 rustup toolchain install stable-x86_64-pc-windows-gnu
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
@@ -124,8 +103,8 @@ is in the upstream SirjohnQC/VISOR repository.
 VISOR runs from `visor.exe` without an installer or admin rights. The
 person-detection model is built in.
 
-**Install.** Use the [downloads above](#download) to put VISOR in any writable
-folder, for example `%LOCALAPPDATA%\Programs\VISOR`. To upgrade, choose **Quit**
+**Install.** Build VISOR as above, or pack a release with the script described
+below, and put `visor.exe` in any writable folder, for example `%LOCALAPPDATA%\Programs\VISOR`. To upgrade, choose **Quit**
 from the tray menu before replacing `visor.exe`.
 
 **Run.** Double-click `visor.exe`. A tray icon appears and nothing else, which
@@ -298,7 +277,7 @@ sleep after a brief sighting** on to return to dim, black, or sleep when the
 confirmation time expires without enough sightings to count as present. With
 the switch off, the usual dim and sleep timers apply after a camera wake.
 
-Earlier versions of this fork had a motion "arrival detector" (`body_wake`,
+An earlier development version had a motion "arrival detector" (`body_wake`,
 `body_min_area`, `body_probation`). It was removed: lighting changes, such as
 a door opening or a lamp, woke the screen, and the person detector does the
 same job without that. A config that still has those keys loads normally;
